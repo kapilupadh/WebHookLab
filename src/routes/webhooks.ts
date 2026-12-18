@@ -3,9 +3,14 @@ import getRawBody from "raw-body";
 import { maxHeaderBytes } from "../config.ts";
 import type { Config } from "../config.ts";
 import type { Repository } from "../db/repository.ts";
+import type { RequestEvents } from "../events/request-events.ts";
 import { HttpError, notFound, validateId } from "../http.ts";
 
-export function webhookRoutes(repository: Repository, config: Config) {
+export function webhookRoutes(
+  repository: Repository,
+  config: Config,
+  events: RequestEvents,
+) {
   const router = Router({ strict: true, caseSensitive: true });
 
   router.all("/:id", async (req, res) => {
@@ -36,7 +41,7 @@ export function webhookRoutes(repository: Repository, config: Config) {
       );
     }
 
-    repository.capture({
+    const requestId = repository.capture({
       endpointId,
       receivedAt,
       method: req.method,
@@ -48,6 +53,7 @@ export function webhookRoutes(repository: Repository, config: Config) {
       body,
     });
     res.status(204).end();
+    events.publish({ endpointId, requestId });
   });
 
   return router;

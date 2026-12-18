@@ -9,22 +9,22 @@ const positiveInteger = (max: number, fallback: number) =>
     .optional()
     .transform((value) => value ?? fallback);
 
+const httpOrigin = z.url({ protocol: /^https?$/ }).refine((value) => {
+  const url = new URL(value);
+  return (
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash &&
+    url.pathname === "/"
+  );
+}, "Expected an HTTP(S) origin without credentials, path, query or fragment");
+
 const schema = z.object({
   HOST: z.string().trim().min(1).default("127.0.0.1"),
   PORT: positiveInteger(65535, 3000),
-  API_BASE_URL: z
-    .url({ protocol: /^https?$/ })
-    .refine((value) => {
-      const url = new URL(value);
-      return (
-        !url.username &&
-        !url.password &&
-        !url.search &&
-        !url.hash &&
-        url.pathname === "/"
-      );
-    }, "Expected an HTTP(S) origin without credentials, path, query or fragment")
-    .optional(),
+  API_BASE_URL: httpOrigin.optional(),
+  DASHBOARD_ORIGIN: httpOrigin.optional(),
   DATABASE_PATH: z.string().trim().min(1).default("./data/webhooklab.sqlite"),
   MAX_BODY_BYTES: positiveInteger(10 * 1024 * 1024, 1024 * 1024),
   MAX_ENDPOINTS: positiveInteger(1000, 100),
@@ -49,6 +49,10 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
     apiBaseUrl: new URL(
       values.API_BASE_URL ?? `http://127.0.0.1:${values.PORT}`,
     ).origin,
+    dashboardOrigin:
+      values.DASHBOARD_ORIGIN === undefined
+        ? undefined
+        : new URL(values.DASHBOARD_ORIGIN).origin,
     databasePath: values.DATABASE_PATH,
     maxBodyBytes: values.MAX_BODY_BYTES,
     maxEndpoints: values.MAX_ENDPOINTS,

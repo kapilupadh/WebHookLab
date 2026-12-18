@@ -182,3 +182,87 @@ describe("in-process HTTP and database", () => {
     }
   });
 });
+
+it("streams committed request IDs only to the selected endpoint and closes streams at shutdown", async () => {
+  const instance = createApp(
+    readConfig({
+      DATABASE_PATH: ":memory:",
+      DASHBOARD_ORIGIN: "http://127.0.0.1:5173",
+    }),
+  );
+  const server = createServer(instance.app);
+  let wire = "";
+  const stream = new Duplex({
+    read() {},
+    write(chunk: Buffer, _encoding, done) {
+      wire += chunk.toString();
+      done();
+    },
+  });
+  const opened = new Promise<void>((resolve) => {
+    stream.once("resume", resolve);
+  });
+  try {
+    const created = await exchange(
+      server,
+      "POST /api/endpoints HTTP/1.1\r\nOrigin: http://127.0.0.1:5173",
+    );
+    expect(created.status).toBe(201);
+    const { id } = JSON.parse(created.body);
+    const other = JSON.parse(
+      (await exchange(server, "POST /api/endpoints HTTP/1.1")).body,
+    ).id;
+    const missing = await exchange(
+      server,
+      `GET /api/endpoints/${"0".repeat(48)}/events HTTP/1.1`,
+    );
+    expect(missing.status).toBe(404);
+    server.emit("connection", stream);
+    stream.push(
+      Buffer.from(
+        `GET /api/endpoints/${id}/events HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`,
+      ),
+    );
+    await opened;
+    const otherCapture = await exchange(server, `POST /w/${other} HTTP/1.1`);
+    expect(otherCapture.status).toBe(204);
+    expect(wire).toContain("text/event-stream");
+    expect(wire).not.toContain("event: request.received");
+    const capture = await exchange(
+      server,
+      `POST /w/${id} HTTP/1.1\r\nContent-Length: 3`,
+      Buffer.from("abc"),
+    );
+    expect(capture.status).toBe(204);
+    const notice = /event: request\.received\ndata: ([^\n]+)/.exec(wire);
+    expect(notice).not.toBeNull();
+    const event = JSON.parse(notice?.[1] ?? "{}");
+    expect(event.endpointId).toBe(id);
+    const detail = await exchange(
+      server,
+      `GET /api/endpoints/${id}/requests/${event.requestId} HTTP/1.1`,
+    );
+    expect(detail.status).toBe(200);
+    expect(JSON.parse(detail.body).bodyBase64).toBe("YWJj");
+    const activity = JSON.parse(
+      (await exchange(server, "GET /api/activity HTTP/1.1")).body,
+    );
+    expect(activity.totalEndpoints).toBe(2);
+    expect(
+      activity.recentRequests.map(
+        (item: { endpointId: string }) => item.endpointId,
+      ),
+    ).toEqual([id, other]);
+    instance.closeStreams();
+    await new Promise<void>((resolve) => {
+      if (stream.writableFinished) resolve();
+      else stream.once("finish", resolve);
+    });
+    const previous = wire;
+    await exchange(server, `POST /w/${id} HTTP/1.1`);
+    expect(wire).toBe(previous);
+  } finally {
+    instance.close();
+    stream.destroy();
+  }
+});

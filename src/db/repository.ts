@@ -51,6 +51,10 @@ export function createRepository(db: DatabaseSync, config: Config) {
     id, endpoint_id AS endpointId, received_at AS receivedAt, method, path,
     raw_query AS rawQuery, content_type AS contentType, length(body) AS bodyBytes
   `;
+  const countEndpoints = db.prepare("SELECT count(*) AS total FROM endpoints");
+  const recentRequests = db.prepare(`
+    SELECT ${summaryColumns} FROM requests ORDER BY sequence DESC LIMIT 12
+  `);
   const listRequests = db.prepare(`
     SELECT ${summaryColumns} FROM requests WHERE endpoint_id = ? ORDER BY sequence DESC LIMIT ? OFFSET ?
   `);
@@ -59,6 +63,12 @@ export function createRepository(db: DatabaseSync, config: Config) {
   `);
 
   return {
+    activity() {
+      return {
+        totalEndpoints: Number(countEndpoints.get()?.total),
+        recentRequests: recentRequests.all() as RequestSummary[],
+      };
+    },
     createEndpoint() {
       const endpoint = {
         id: randomBytes(24).toString("hex"),
@@ -79,10 +89,11 @@ export function createRepository(db: DatabaseSync, config: Config) {
       return getEndpoint.get(id) as Endpoint | undefined;
     },
     capture(request: Capture) {
+      const id = randomBytes(24).toString("hex");
       db.exec("BEGIN IMMEDIATE");
       try {
         insertRequest.run(
-          randomBytes(24).toString("hex"),
+          id,
           request.endpointId,
           request.receivedAt,
           request.method,
@@ -99,6 +110,7 @@ export function createRepository(db: DatabaseSync, config: Config) {
           config.requestsPerEndpoint,
         );
         db.exec("COMMIT");
+        return id;
       } catch (error) {
         db.exec("ROLLBACK");
         throw error;

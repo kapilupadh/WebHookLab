@@ -1,9 +1,14 @@
 import { Router } from "express";
 import type { Config } from "../config.ts";
 import type { Repository } from "../db/repository.ts";
+import type { RequestEvents } from "../events/request-events.ts";
 import { HttpError, notFound, pagination, validateId } from "../http.ts";
 
-export function endpointRoutes(repository: Repository, config: Config) {
+export function endpointRoutes(
+  repository: Repository,
+  config: Config,
+  events: RequestEvents,
+) {
   const router = Router();
   const metadata = (endpoint: { id: string; createdAt: string }) => ({
     ...endpoint,
@@ -12,7 +17,11 @@ export function endpointRoutes(repository: Repository, config: Config) {
 
   router.post("/", (req, res) => {
     const origin = req.get("origin");
-    if (origin !== undefined && origin !== config.apiBaseUrl) {
+    if (
+      origin !== undefined &&
+      origin !== config.apiBaseUrl &&
+      origin !== config.dashboardOrigin
+    ) {
       throw new HttpError(
         403,
         "origin_not_allowed",
@@ -47,6 +56,15 @@ export function endpointRoutes(repository: Repository, config: Config) {
     );
     if (!endpoint) throw notFound();
     res.json(metadata(endpoint));
+  });
+
+  router.head("/:id/events", (_req, res) => {
+    res.set("Allow", "GET").status(405).end();
+  });
+  router.get("/:id/events", (req, res) => {
+    const id = validateId(req.params.id, "endpoint ID");
+    if (!repository.getEndpoint(id)) throw notFound();
+    events.subscribe(id, res);
   });
 
   router.get("/:id/requests", (req, res) => {

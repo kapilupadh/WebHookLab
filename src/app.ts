@@ -3,6 +3,7 @@ import { maxTargetBytes } from "./config.ts";
 import type { Config } from "./config.ts";
 import { openDatabase } from "./db/database.ts";
 import { createRepository } from "./db/repository.ts";
+import { createRequestEvents } from "./events/request-events.ts";
 import { handleError, HttpError, notFound, securityHeaders } from "./http.ts";
 import { endpointRoutes } from "./routes/endpoints.ts";
 import { webhookRoutes } from "./routes/webhooks.ts";
@@ -11,6 +12,7 @@ export function createApp(config: Config) {
   const db = openDatabase(config.databasePath);
   try {
     const repository = createRepository(db, config);
+    const events = createRequestEvents();
     const app = express();
     app.disable("x-powered-by");
     app.disable("query parser");
@@ -28,13 +30,23 @@ export function createApp(config: Config) {
     app.get("/api/health", (_req, res) => {
       res.json({ status: "ok", timestamp: new Date().toISOString() });
     });
-    app.use("/api/endpoints", endpointRoutes(repository, config));
-    app.use("/w", webhookRoutes(repository, config));
+    app.get("/api/activity", (_req, res) => {
+      res.json(repository.activity());
+    });
+    app.use("/api/endpoints", endpointRoutes(repository, config, events));
+    app.use("/w", webhookRoutes(repository, config, events));
     app.use(() => {
       throw notFound();
     });
     app.use(handleError);
-    return { app, close: () => db.close() };
+    return {
+      app,
+      closeStreams: events.close,
+      close: () => {
+        events.close();
+        db.close();
+      },
+    };
   } catch (error) {
     db.close();
     throw error;

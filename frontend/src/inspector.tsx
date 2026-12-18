@@ -1,0 +1,228 @@
+import { useQuery } from "@tanstack/react-query";
+import { Download, FileCode2 } from "lucide-react";
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { api, ApiError } from "./api";
+import type { RequestDetails } from "./api";
+import { formatBytes, Method, QueryError, State, timestamp } from "./ui";
+
+const previewLimit = 32_000;
+const jsonToken =
+  /("(?:\\.|[^"\\])*"\s*:)|("(?:\\.|[^"\\])*")|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+
+function pairs(fields: string[]) {
+  return fields.flatMap((name, index): [string, string][] =>
+    index % 2 === 0 ? [[name, fields[index + 1] ?? ""]] : [],
+  );
+}
+
+function Fields({ rows, empty }: { rows: [string, string][]; empty: string }) {
+  if (!rows.length) return <p className="muted">{empty}</p>;
+  return (
+    <dl className="fields">
+      {rows.map(([key, value], index) => (
+        <div key={index}>
+          <dt>{key}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function HighlightedJson({ value }: { value: string }) {
+  const tokens = [];
+  let cursor = 0;
+  for (const match of value.matchAll(jsonToken)) {
+    tokens.push(value.slice(cursor, match.index));
+    const color = match[1]
+      ? "json-key"
+      : match[2]
+        ? "json-string"
+        : match[3]
+          ? "json-literal"
+          : "json-number";
+    tokens.push(
+      <span className={color} key={match.index}>
+        {match[0]}
+      </span>,
+    );
+    cursor = match.index + match[0].length;
+  }
+  tokens.push(value.slice(cursor));
+  return <>{tokens}</>;
+}
+
+function Body({ request, raw }: { request: RequestDetails; raw: boolean }) {
+  if (!request.bodyBytes)
+    return (
+      <State title="Empty body">This request did not include a payload.</State>
+    );
+  const text = request.bodyText;
+  let shown = raw || text === null ? request.bodyBase64 : text;
+  let label = raw
+    ? "Base64 · exact bytes"
+    : text === null
+      ? "Non-text payload · Base64"
+      : "UTF-8 text";
+  let json = false;
+  if (!raw && text !== null && text.length <= previewLimit) {
+    try {
+      shown = JSON.stringify(JSON.parse(text), null, 2);
+      label = "Formatted JSON";
+      json = true;
+    } catch {
+      // A malformed or non-JSON body remains readable as text.
+    }
+  }
+  const clipped = shown.length > previewLimit;
+  function download() {
+    const blob = new Blob(
+      [
+        Uint8Array.from(atob(request.bodyBase64), (character) =>
+          character.charCodeAt(0),
+        ),
+      ],
+      { type: "application/octet-stream" },
+    );
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `webhook-${request.id}.bin`;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  return (
+    <>
+      <div className="code-toolbar">
+        <span>{label}</span>
+        <button className="button secondary small" onClick={download}>
+          <Download size={14} /> Download exact bytes
+        </button>
+      </div>
+      {clipped && (
+        <p className="notice">
+          Preview truncated to {previewLimit.toLocaleString()} characters. The
+          download contains the full body.
+        </p>
+      )}
+      <pre className="payload">
+        <code>
+          {json && !clipped ? (
+            <HighlightedJson value={shown} />
+          ) : (
+            shown.slice(0, previewLimit)
+          )}
+        </code>
+      </pre>
+    </>
+  );
+}
+
+const tabs = ["Body", "Headers", "Query", "Raw"] as const;
+type Tab = (typeof tabs)[number];
+
+function Details({ request }: { request: RequestDetails }) {
+  const [tab, setTab] = useState<Tab>("Body");
+  return (
+    <>
+      <div className="inspector-meta">
+        <div className="inline">
+          <Method value={request.method} />
+          <code>{request.path}</code>
+        </div>
+        <p className="muted">
+          {timestamp(request.receivedAt)} ·{" "}
+          {request.contentType || "No content type"} ·{" "}
+          {formatBytes(request.bodyBytes)}
+        </p>
+        <p className="request-id muted">
+          Request ID <code>{request.id}</code>
+        </p>
+      </div>
+      <div className="tabs" role="group" aria-label="Request detail views">
+        {tabs.map((item) => (
+          <button
+            key={item}
+            className={tab === item ? "active" : ""}
+            aria-pressed={tab === item}
+            onClick={() => setTab(item)}
+          >
+            {item}
+          </button>
+        ))}
+      </div>
+      <div className="inspector-content">
+        {(tab === "Body" || tab === "Raw") && (
+          <Body request={request} raw={tab === "Raw"} />
+        )}
+        {tab === "Headers" && (
+          <>
+            <Fields
+              rows={pairs(request.rawHeaders)}
+              empty="No request headers."
+            />
+            {request.rawTrailers.length > 0 && (
+              <>
+                <h3>Trailers</h3>
+                <Fields
+                  rows={pairs(request.rawTrailers)}
+                  empty="No trailers."
+                />
+              </>
+            )}
+          </>
+        )}
+        {tab === "Query" && (
+          <>
+            {request.rawQuery !== null && (
+              <pre className="raw-query">
+                <code>?{request.rawQuery}</code>
+              </pre>
+            )}
+            <Fields rows={request.query} empty="No query parameters." />
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+export function Inspector({
+  endpointId,
+  requestId,
+}: {
+  endpointId: string;
+  requestId?: string;
+}) {
+  const detail = useQuery({
+    queryKey: ["request", endpointId, requestId],
+    queryFn: ({ signal }) => api.details(endpointId, requestId ?? "", signal),
+    enabled: requestId !== undefined,
+  });
+  return (
+    <section className="panel inspector" aria-labelledby="inspector-title">
+      <div className="panel-heading">
+        <h2 id="inspector-title">
+          <FileCode2 size={17} /> Request inspector
+        </h2>
+      </div>
+      {!requestId ? (
+        <State title="Select a request">
+          Headers, query parameters, and the payload will appear here.
+        </State>
+      ) : detail.isPending ? (
+        <State title="Loading request" kind="loading" />
+      ) : detail.error instanceof ApiError && detail.error.status === 404 ? (
+        <State title="Request unavailable" kind="error">
+          It may have reached the retention limit.{" "}
+          <Link to={`/endpoints/${endpointId}`}>Back to history</Link>
+        </State>
+      ) : detail.error ? (
+        <QueryError error={detail.error} retry={() => void detail.refetch()} />
+      ) : (
+        <Details key={requestId} request={detail.data} />
+      )}
+    </section>
+  );
+}

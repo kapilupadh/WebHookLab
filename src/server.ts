@@ -24,7 +24,7 @@ function protocolError(
 
 function start() {
   const config = readConfig();
-  const { app, close } = createApp(config);
+  const { app, closeStreams, close } = createApp(config);
   const server = createServer(
     {
       maxHeaderSize: maxHeaderBytes,
@@ -82,6 +82,7 @@ function start() {
   function shutdown() {
     if (stopping) return;
     stopping = true;
+    closeStreams();
     const deadline = setTimeout(() => server.closeAllConnections(), 5_000);
     deadline.unref();
     server.close(() => {

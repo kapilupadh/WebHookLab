@@ -1,6 +1,6 @@
 # WebhookLab
 
-WebhookLab is a local backend for inspecting HTTP webhooks. Create a receiver URL, point a sender at it, and use the API to see what arrived. Phase 1 includes endpoint creation, request capture, inspection, and persistence across restarts.
+WebhookLab is a local dashboard and API for inspecting HTTP webhooks. Create a receiver URL, point a sender at it, and inspect incoming requests as they arrive. SQLite retains request history across browser refreshes and backend restarts.
 
 A webhook is an HTTP request that one system sends to another when an event occurs. For example, a payment provider can POST an event as soon as a payment succeeds. The receiver returns a 2xx response to acknowledge delivery. Senders may retry failed deliveries, so repeated requests can be normal. Signature checks often need the exact body bytes. Parsing JSON and serializing it again can change whitespace, encoding, or duplicate keys, so WebhookLab preserves the bytes before decoding anything for display.
 
@@ -10,34 +10,59 @@ Use Node.js 26 LTS (26.13 or later in the 26.x line) and npm. curl and jq are us
 
 ```sh
 npm install
+npm --prefix frontend install
 cp .env.example .env
+cp frontend/.env.example frontend/.env
 npm run dev
 ```
 
-To run the compiled backend:
+In a second terminal, start the frontend:
+
+```sh
+npm run dev:frontend
+```
+
+Open **http://127.0.0.1:5173**. Use that exact origin with the default `DASHBOARD_ORIGIN`. Click **Create endpoint**, then **Copy URL** on its detail page. Paste the URL into the curl command below. The new request appears in **Request history**. Select it to inspect **Body**, **Headers**, **Query**, or **Raw**. **Download exact bytes** saves the complete body, including binary or compressed payloads.
+
+To run the compiled backend and build the dashboard bundle:
 
 ```sh
 npm run build
+npm run build:frontend
 npm start
 ```
 
-Both entry points load `.env` if present. Exported environment variables take precedence. Relative database paths resolve from the working directory. Stop with Ctrl-C or SIGTERM. The server stops accepting connections, gives active connections up to five seconds to finish, and closes SQLite.
+Both backend entry points load `.env` if present. Exported environment variables take precedence. Relative database paths resolve from the working directory. Stop with Ctrl-C or SIGTERM. The server stops accepting connections, gives active connections up to five seconds to finish, and closes SQLite.
 
-| Variable                | Default                    | Purpose                                                                                                     |
-| ----------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `HOST`                  | `127.0.0.1`                | Listener address. Keep it on loopback for local use.                                                        |
-| `PORT`                  | `3000`                     | Listener port, 1–65535.                                                                                     |
-| `API_BASE_URL`          | `http://127.0.0.1:<PORT>`  | HTTP(S) origin advertised in receiver URLs. Set it explicitly when changing the port in the copied example. |
-| `DATABASE_PATH`         | `./data/webhooklab.sqlite` | SQLite file path. Use `:memory:` only for disposable sessions.                                              |
-| `MAX_BODY_BYTES`        | `1048576`                  | Maximum receiver body size in bytes, up to 10 MiB.                                                          |
-| `MAX_ENDPOINTS`         | `100`                      | Maximum endpoints per database, up to 1000.                                                                 |
-| `REQUESTS_PER_ENDPOINT` | `100`                      | Maximum retained requests per endpoint, up to 1000.                                                         |
+| Variable                | Default                                               | Purpose                                                                                                     |
+| ----------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `HOST`                  | `127.0.0.1`                                           | Listener address. Keep it on loopback for local use.                                                        |
+| `PORT`                  | `3000`                                                | Listener port, 1–65535.                                                                                     |
+| `API_BASE_URL`          | `http://127.0.0.1:<PORT>`                             | HTTP(S) origin advertised in receiver URLs. Set it explicitly when changing the port in the copied example. |
+| `DASHBOARD_ORIGIN`      | Unset in code, `http://127.0.0.1:5173` in the example | Additional trusted browser origin for endpoint creation. Must match the origin in the address bar.          |
+| `DATABASE_PATH`         | `./data/webhooklab.sqlite`                            | SQLite file path. Use `:memory:` only for disposable sessions.                                              |
+| `MAX_BODY_BYTES`        | `1048576`                                             | Maximum receiver body size in bytes, up to 10 MiB.                                                          |
+| `MAX_ENDPOINTS`         | `100`                                                 | Maximum endpoints per database, up to 1000.                                                                 |
+| `REQUESTS_PER_ENDPOINT` | `100`                                                 | Maximum retained requests per endpoint, up to 1000.                                                         |
+
+### Frontend settings
+
+With the default settings, Express listens on `127.0.0.1:3000` and Vite listens on `127.0.0.1:5173`. The browser makes relative `/api` requests to Vite, which forwards them to Express without rewriting the browser's Origin. Express explicitly trusts the configured `DASHBOARD_ORIGIN` for browser writes. The copied receiver URL still points directly to `API_BASE_URL`.
+
+| Variable           | Default                 | Purpose                                                                                                                          |
+| ------------------ | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `VITE_API_BASE`    | `/api`                  | Browser-visible API prefix. Use a same-origin reverse proxy when serving the UI separately. Never put secrets in Vite variables. |
+| `API_PROXY_TARGET` | `http://127.0.0.1:3000` | Server-side Vite proxy destination. Change it if the Express listener changes.                                                   |
+
+The production UI bundle is written to `frontend/dist/`. For a local bundle preview, use `npm --prefix frontend run preview`, set the backend's `DASHBOARD_ORIGIN` to `http://127.0.0.1:4173`, and restart the backend. A static server used to serve the bundle needs SPA fallback to `index.html` for nested dashboard URLs and same-origin routing for `/api`.
 
 ## API
 
 | Method and path                                                                        | Result                                                                                                |
 | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `GET /api/health`                                                                      | `200` with `status` and a UTC `timestamp`.                                                            |
+| `GET /api/activity`                                                                    | `200` with `totalEndpoints` and up to 12 `recentRequests` across all endpoints.                       |
+| `GET /api/endpoints/:id/events`                                                        | SSE stream for the selected endpoint.                                                                 |
 | `POST /api/endpoints`                                                                  | `201` with `id`, `receiverUrl`, and `createdAt`. No request body required. Returns `409` at capacity. |
 | `GET /api/endpoints`                                                                   | `200` with `endpoints` and `nextOffset`.                                                              |
 | `GET /api/endpoints/:id`                                                               | `200` with endpoint metadata.                                                                         |
@@ -78,6 +103,12 @@ curl -fsS "$base/api/endpoints/$id/requests/$request_id" | jq .
 
 Restart the server with the same database path and rerun the history and detail requests using the same IDs.
 
+## Real-time updates
+
+On an endpoint detail page, the browser opens one EventSource. After a capture commits, Express publishes a `request.received` event with JSON fields `endpointId` and `requestId`. It contains no headers, query values, or bodies. The dashboard coalesces repeat notifications and refreshes the selected history through the JSON API. It reconciles after reconnects and periodically as a fallback. Browsers without EventSource poll the selected history every 10 seconds. The dashboard overview refreshes its latest 12 captures every 15 seconds.
+
+SSE is in-process and does not replay events. SQLite is authoritative, so reconnecting clients can load retained requests they missed. The server sends heartbeat comments every 15 seconds, caps concurrent streams at 64, closes stalled streams, and releases connections on disconnect or shutdown.
+
 ## Development
 
 | Command                                   | Purpose                                                                                         |
@@ -88,6 +119,10 @@ Restart the server with the same database path and rerun the history and detail 
 | `npm run typecheck`                       | Typecheck source and tests without emitting files.                                              |
 | `npm run lint`                            | Run ESLint.                                                                                     |
 | `npm run format` / `npm run format:check` | Apply or check Prettier formatting.                                                             |
+| `npm run dev:frontend`                    | Run the Vite dashboard with its API proxy.                                                      |
+| `npm run typecheck:frontend`              | Check frontend source, tests and config.                                                        |
+| `npm run build:frontend`                  | Check TypeScript and produce the Vite bundle.                                                   |
+| `npm run test:frontend`                   | Run React Testing Library tests with Vitest and jsdom.                                          |
 | `npm test`                                | Run Vitest and Supertest. Uses isolated temporary databases. Supertest requires loopback binds. |
 
 ```text
@@ -96,6 +131,7 @@ src/
   server.ts              HTTP listener, protocol limits, and shutdown
   config.ts              Zod environment validation
   http.ts                Shared input validation, security headers, and errors
+  events/                Endpoint-scoped SSE subscriptions
   db/
     database.ts          SQLite setup and versioned schema initialization
     repository.ts        Prepared queries, capture transactions, and retention
@@ -104,13 +140,21 @@ src/
     webhooks.ts          Bounded raw-body ingestion
 test/
   integration.test.ts    Supertest end-to-end tests over loopback
-  in-process.test.ts     HTTP parsing and persistence without a listener
+  in-process.test.ts     HTTP parsing, persistence and SSE without a listener
+frontend/
+  src/app.tsx            Routes, dashboard, endpoints, and history
+  src/api.ts             Typed API requests and runtime response validation
+  src/use-live.ts        EventSource lifecycle and history reconciliation
+  src/inspector.tsx      Headers, query, text, JSON, and raw downloads
+  src/ui.tsx             Shared controls and view states
+  src/styles.css         Tailwind CSS and dashboard design tokens
+  test/                  React Testing Library tests
 ```
 
 Node's built-in `node:sqlite` avoids a separate database service and npm native addon. Its synchronous statements suit a small local, single-process workload. SQLite uses WAL, foreign keys, and an endpoint/history index. Requests reference their endpoint with cascade deletion at the schema level. Capture and pruning run in one transaction. On startup, the app initializes version 1 in a transaction and refuses unknown schema versions. Older captures are evicted when a new capture exceeds retention for that endpoint. SQLite may reuse freed space without shrinking the file.
 
-## Local use and Phase 2 handoff
+## Local use and Phase 3 handoff
 
 The default listener binds to loopback. The inspection APIs have no authentication and expose stored headers, query values, and payloads to anyone who can reach them. Keep the backend local and use test payloads and disposable credentials. Full bodies and secret-bearing headers are excluded from default logs. CORS access is disabled, and endpoint creation rejects browser requests that declare a foreign origin.
 
-Limits apply to the request target (8 KiB), initial header parsing (16 KiB), stored header and trailer fields (16 KiB combined), body bytes, endpoint count, and retained history. Size limits bound live records, and the SQLite file may retain previously allocated space. External senders cannot reach loopback directly. Phase 2 can add a frontend, authentication and authorization, replay, signature verification, and deployment. A public deployment would also need controls for sender abuse, data retention, and access to inspection data.
+Limits apply to the request target (8 KiB), initial header parsing (16 KiB), stored header and trailer fields (16 KiB combined), body bytes, endpoint count, and retained history. Size limits bound live records, and the SQLite file may retain previously allocated space. External senders cannot reach loopback directly. The dashboard only summarizes the latest 12 retained captures. Offset pages can shift when new requests arrive or old requests are evicted. Body previews are capped at 32,000 characters and clearly labeled when truncated. Downloads contain the full bytes. Phase 3 could add authentication and authorization, request search, signature verification, replay, and durable event fan-out for multiple processes.
