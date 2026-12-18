@@ -57,10 +57,11 @@ describe("management API", () => {
   });
 
   it("creates unique endpoints, derives URLs from config, and lists and gets metadata", async () => {
-    const first = await api()
+    await api()
       .post("/api/endpoints")
       .set("Host", "untrusted.test")
-      .expect(201);
+      .expect(403);
+    const first = await api().post("/api/endpoints").expect(201);
     const second = await createEndpoint();
     expect(first.body.id).toMatch(/^[a-f0-9]{48}$/);
     expect(second).not.toBe(first.body.id);

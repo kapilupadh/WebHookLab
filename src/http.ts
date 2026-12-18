@@ -92,6 +92,23 @@ export const handleError: ErrorRequestHandler = (
   } else if (error instanceof URIError) {
     failure = new HttpError(400, "invalid_url", "Invalid URL encoding");
   } else if (
+    error instanceof SyntaxError &&
+    "type" in error &&
+    error.type === "entity.parse.failed"
+  ) {
+    failure = new HttpError(400, "invalid_json", "Malformed JSON input");
+  } else if (
+    typeof error === "object" &&
+    error !== null &&
+    "type" in error &&
+    error.type === "encoding.unsupported"
+  ) {
+    failure = new HttpError(
+      415,
+      "unsupported_encoding",
+      "Compressed configuration bodies are not supported",
+    );
+  } else if (
     typeof error === "object" &&
     error !== null &&
     "type" in error &&

@@ -22,9 +22,36 @@ const details = summary.extend({
   query: z.array(z.tuple([z.string(), z.string()])),
   rawHeaders: fields,
   rawTrailers: fields,
+  bodySha256: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   bodyBase64: z.base64().or(z.literal("")),
   bodyText: z.string().nullable(),
 });
+const headerPairs = z.array(z.tuple([z.string(), z.string()]));
+const responseConfig = z.object({
+  status: z.number(),
+  contentType: z.string().nullable(),
+  body: z.string(),
+  headers: headerPairs,
+});
+const responseEnvelope = z.object({ response: responseConfig.nullable() });
+const attempt = z.object({
+  id,
+  requestId: id,
+  destinationOrigin: z.url(),
+  attemptedAt: instant,
+  method: z.string(),
+  status: z.number().nullable(),
+  elapsedMs: z.number(),
+  responseBytes: z.number(),
+  error: z.string().nullable(),
+});
+export type ResponseConfig = z.infer<typeof responseConfig>;
+export type Filters = Partial<
+  Record<"method" | "from" | "to" | "contentType" | "q", string>
+>;
 const nextOffset = z.number().int().min(1).max(999).nullable();
 const activity = z.object({
   totalEndpoints: z.number().int().nonnegative(),
@@ -41,7 +68,15 @@ export const isId = (value: unknown): value is string =>
 export const endpointKey = (id: string) => ["endpoint", id] as const;
 export const historyKey = (id: string) => ["history", id] as const;
 const endpointPath = (id: string) => `/endpoints/${encodeURIComponent(id)}`;
-const page = (offset: number) => `?limit=20&offset=${offset}`;
+function page(offset: number, filters: Filters = {}, limit = 20) {
+  const query = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  for (const [key, value] of Object.entries(filters))
+    if (value) query.set(key, value);
+  return `?${query}`;
+}
 export const eventsUrl = (id: string) => `${base}${endpointPath(id)}/events`;
 
 export class ApiError extends Error {
@@ -62,7 +97,7 @@ async function request<T>(
   try {
     response = await fetch(base + path, {
       ...options,
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", ...options.headers },
       credentials: "same-origin",
     });
   } catch (error) {
@@ -101,12 +136,61 @@ export const api = {
       z.object({ endpoints: z.array(endpoint), nextOffset }),
       { signal },
     ),
-  history: (id: string, offset: number, signal?: AbortSignal) =>
+  history: (
+    id: string,
+    offset: number,
+    signal?: AbortSignal,
+    filters?: Filters,
+  ) =>
     request(
-      endpointPath(id) + "/requests" + page(offset),
+      endpointPath(id) + "/requests" + page(offset, filters),
       z.object({ requests: z.array(summary), nextOffset }),
       { signal },
     ),
+  response: (id: string, signal?: AbortSignal) =>
+    request(endpointPath(id) + "/response", responseEnvelope, { signal }),
+  saveResponse: (id: string, response: ResponseConfig | null) =>
+    request(
+      endpointPath(id) + "/response",
+      responseEnvelope,
+      response
+        ? {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(response),
+          }
+        : { method: "DELETE" },
+    ),
+  exportHistory: (id: string, filters: Filters) =>
+    request(
+      endpointPath(id) + "/export" + page(0, filters, 100),
+      z.object({
+        endpointId: z.string(),
+        requests: z.array(summary),
+        nextOffset,
+      }),
+    ),
+  replays: (id: string, requestId: string, signal?: AbortSignal) =>
+    request(
+      endpointPath(id) + `/requests/${requestId}/replays`,
+      z.object({ enabled: z.boolean(), attempts: z.array(attempt) }),
+      { signal },
+    ),
+  replay: (
+    id: string,
+    requestId: string,
+    token: string,
+    destination: string,
+    headers: [string, string][],
+  ) =>
+    request(endpointPath(id) + `/requests/${requestId}/replays`, attempt, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ destination, headers, confirmed: true }),
+    }),
   details: (id: string, requestId: string, signal?: AbortSignal) =>
     request(
       endpointPath(id) + `/requests/${encodeURIComponent(requestId)}`,

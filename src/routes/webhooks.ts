@@ -52,7 +52,14 @@ export function webhookRoutes(
       contentType: req.headers["content-type"] ?? null,
       body,
     });
-    res.status(204).end();
+    const response = repository.response(endpointId);
+    if (response) {
+      for (const [name, value] of response.headers) res.set(name, value);
+      if (response.contentType) res.set("Content-Type", response.contentType);
+      res.status(response.status).end(Buffer.from(response.body, "utf8"));
+    } else {
+      res.status(204).end();
+    }
     events.publish({ endpointId, requestId });
   });
 

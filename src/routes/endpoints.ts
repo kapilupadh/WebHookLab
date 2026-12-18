@@ -1,3 +1,5 @@
+import { requestFilters } from "../debug/contracts.ts";
+import { createHash } from "node:crypto";
 import { Router } from "express";
 import type { Config } from "../config.ts";
 import type { Repository } from "../db/repository.ts";
@@ -69,9 +71,9 @@ export function endpointRoutes(
 
   router.get("/:id/requests", (req, res) => {
     const id = validateId(req.params.id, "endpoint ID");
-    const { limit, offset } = pagination(req.originalUrl);
+    const { limit, offset, filters } = requestFilters(req.originalUrl);
     if (!repository.getEndpoint(id)) throw notFound();
-    const rows = repository.listRequests(id, limit + 1, offset);
+    const rows = repository.listRequests(id, limit + 1, offset, filters);
     res.json({
       requests: rows.slice(0, limit),
       nextOffset: rows.length > limit ? offset + limit : null,
@@ -118,6 +120,7 @@ export function endpointRoutes(
       query: [...new URLSearchParams(`?${summary.rawQuery ?? ""}`)],
       rawHeaders,
       rawTrailers: JSON.parse(trailers),
+      bodySha256: createHash("sha256").update(body).digest("hex"),
       bodyBase64: Buffer.from(body).toString("base64"),
       bodyText,
     });

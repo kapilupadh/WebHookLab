@@ -2,6 +2,15 @@ import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Config } from "../config.ts";
 
+import type { Filters, ResponseConfig } from "../debug/contracts.ts";
+
+export type ReplayResult = {
+  status: number | null;
+  elapsedMs: number;
+  responseBytes: number;
+  error: string | null;
+};
+
 type Endpoint = { id: string; createdAt: string };
 type Capture = {
   endpointId: string;
@@ -55,8 +64,29 @@ export function createRepository(db: DatabaseSync, config: Config) {
   const recentRequests = db.prepare(`
     SELECT ${summaryColumns} FROM requests ORDER BY sequence DESC LIMIT 12
   `);
-  const listRequests = db.prepare(`
-    SELECT ${summaryColumns} FROM requests WHERE endpoint_id = ? ORDER BY sequence DESC LIMIT ? OFFSET ?
+  const response = db.prepare(
+    "SELECT configuration FROM endpoint_responses WHERE endpoint_id = ?",
+  );
+  const upsertResponse = db.prepare(`
+    INSERT INTO endpoint_responses VALUES (?, ?)
+    ON CONFLICT(endpoint_id) DO UPDATE SET configuration = excluded.configuration
+  `);
+  const deleteResponse = db.prepare(
+    "DELETE FROM endpoint_responses WHERE endpoint_id = ?",
+  );
+  const addReplay = db.prepare(`
+    INSERT INTO replay_attempts (id,endpoint_id,request_id,destination_origin,method,attempted_at,
+      elapsed_ms,status,response_bytes,error) VALUES (?,?,?,?,?,?,?,?,?,?)
+  `);
+  const pruneReplays = db.prepare(`
+    DELETE FROM replay_attempts WHERE endpoint_id = ? AND sequence <= (
+      SELECT sequence FROM replay_attempts WHERE endpoint_id = ? ORDER BY sequence DESC LIMIT 1 OFFSET 100
+    )
+  `);
+  const listReplays = db.prepare(`
+    SELECT id, request_id AS requestId, destination_origin AS destinationOrigin, method,
+      attempted_at AS attemptedAt, elapsed_ms AS elapsedMs, status, response_bytes AS responseBytes, error
+    FROM replay_attempts WHERE endpoint_id = ? AND request_id = ? ORDER BY sequence DESC LIMIT 25
   `);
   const getRequest = db.prepare(`
     SELECT ${summaryColumns}, headers, trailers, body FROM requests WHERE endpoint_id = ? AND id = ?
@@ -116,8 +146,85 @@ export function createRepository(db: DatabaseSync, config: Config) {
         throw error;
       }
     },
-    listRequests(id: string, limit: number, offset: number) {
-      return listRequests.all(id, limit, offset) as RequestSummary[];
+    listRequests(
+      id: string,
+      limit: number,
+      offset: number,
+      filters: Filters = {},
+    ) {
+      const conditions = ["endpoint_id = ?"];
+      const values: (string | number)[] = [id];
+      function filter(value: string | undefined, clause: string) {
+        if (value !== undefined) {
+          conditions.push(clause);
+          values.push(value);
+        }
+      }
+      filter(filters.method, "method = ?");
+      filter(filters.from, "received_at >= ?");
+      filter(filters.to, "received_at <= ?");
+      filter(
+        filters.contentType?.toLowerCase(),
+        "lower(trim(CASE WHEN instr(content_type, ';') > 0 THEN substr(content_type, 1, instr(content_type, ';') - 1) ELSE content_type END)) = ?",
+      );
+      filter(filters.q?.toLowerCase(), "instr(lower(path), ?) > 0");
+      return db
+        .prepare(
+          `SELECT ${summaryColumns} FROM requests WHERE ${conditions.join(" AND ")}
+        ORDER BY sequence DESC LIMIT ? OFFSET ?`,
+        )
+        .all(...values, limit, offset) as RequestSummary[];
+    },
+    response(id: string): ResponseConfig | null {
+      const row = response.get(id);
+      return row ? JSON.parse(String(row.configuration)) : null;
+    },
+    saveResponse(id: string, config: ResponseConfig) {
+      upsertResponse.run(id, JSON.stringify(config));
+    },
+    resetResponse(id: string) {
+      deleteResponse.run(id);
+    },
+    addReplay(
+      endpointId: string,
+      requestId: string,
+      destinationOrigin: string,
+      method: string,
+      attemptedAt: string,
+      result: ReplayResult,
+    ) {
+      const id = randomBytes(24).toString("hex");
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        addReplay.run(
+          id,
+          endpointId,
+          requestId,
+          destinationOrigin,
+          method,
+          attemptedAt,
+          result.elapsedMs,
+          result.status,
+          result.responseBytes,
+          result.error,
+        );
+        pruneReplays.run(endpointId, endpointId);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      return {
+        id,
+        requestId,
+        destinationOrigin,
+        method,
+        attemptedAt,
+        ...result,
+      };
+    },
+    listReplays(endpointId: string, requestId: string) {
+      return listReplays.all(endpointId, requestId);
     },
     getRequest(id: string, requestId: string) {
       return getRequest.get(id, requestId) as RequestRow | undefined;

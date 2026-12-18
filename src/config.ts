@@ -25,6 +25,11 @@ const schema = z.object({
   PORT: positiveInteger(65535, 3000),
   API_BASE_URL: httpOrigin.optional(),
   DASHBOARD_ORIGIN: httpOrigin.optional(),
+  REPLAY_TOKEN: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{32,256}$/)
+    .optional(),
+  REPLAY_ALLOWED_ORIGINS: z.string().max(2048).optional(),
   DATABASE_PATH: z.string().trim().min(1).default("./data/webhooklab.sqlite"),
   MAX_BODY_BYTES: positiveInteger(10 * 1024 * 1024, 1024 * 1024),
   MAX_ENDPOINTS: positiveInteger(1000, 100),
@@ -53,6 +58,10 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
       values.DASHBOARD_ORIGIN === undefined
         ? undefined
         : new URL(values.DASHBOARD_ORIGIN).origin,
+    replayToken:
+      env.NODE_ENV === "production" ? undefined : values.REPLAY_TOKEN,
+    replayOrigins:
+      env.NODE_ENV === "production" ? undefined : values.REPLAY_ALLOWED_ORIGINS,
     databasePath: values.DATABASE_PATH,
     maxBodyBytes: values.MAX_BODY_BYTES,
     maxEndpoints: values.MAX_ENDPOINTS,

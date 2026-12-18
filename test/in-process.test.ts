@@ -30,6 +30,7 @@ function exchange(server: Server, headers: string, body = Buffer.alloc(0)) {
       },
     });
     transport.on("error", reject);
+    Object.assign(transport, { remoteAddress: "127.0.0.1" });
     server.emit("connection", transport);
     transport.push(
       Buffer.concat([
@@ -217,6 +218,7 @@ it("streams committed request IDs only to the selected endpoint and closes strea
       `GET /api/endpoints/${"0".repeat(48)}/events HTTP/1.1`,
     );
     expect(missing.status).toBe(404);
+    Object.assign(stream, { remoteAddress: "127.0.0.1" });
     server.emit("connection", stream);
     stream.push(
       Buffer.from(
@@ -264,5 +266,306 @@ it("streams committed request IDs only to the selected endpoint and closes strea
   } finally {
     instance.close();
     stream.destroy();
+  }
+});
+
+it("combines endpoint-scoped filters and exports the same newest-first results", async () => {
+  const instance = createApp(readConfig({ DATABASE_PATH: ":memory:" }));
+  const server = createServer(instance.app);
+  try {
+    const id = JSON.parse(
+      (await exchange(server, "POST /api/endpoints HTTP/1.1")).body,
+    ).id;
+    const other = JSON.parse(
+      (await exchange(server, "POST /api/endpoints HTTP/1.1")).body,
+    ).id;
+    for (const [endpoint, method, type] of [
+      [id, "POST", "application/json; charset=utf-8"],
+      [id, "GET", "application/json"],
+      [id, "POST", "text/plain"],
+      [id, "POST", "APPLICATION/JSON"],
+      [other, "POST", "application/json"],
+    ])
+      await exchange(
+        server,
+        `${method} /w/${endpoint} HTTP/1.1\r\nContent-Type: ${type}`,
+      );
+    const path = `/api/endpoints/${id}`;
+    const filtered = `method=POST&contentType=application%2Fjson&from=2000-01-01T00%3A00%3A00.000Z&to=2099-01-01T00%3A00%3A00.000Z&q=%2Fw%2F&limit=1`;
+    const page = JSON.parse(
+      (await exchange(server, `GET ${path}/requests?${filtered} HTTP/1.1`))
+        .body,
+    );
+    expect(page.requests).toHaveLength(1);
+    expect(page.nextOffset).toBe(1);
+    expect(page.requests[0]).toMatchObject({
+      endpointId: id,
+      method: "POST",
+      contentType: "APPLICATION/JSON",
+    });
+    const older = JSON.parse(
+      (
+        await exchange(
+          server,
+          `GET ${path}/requests?${filtered}&offset=1 HTTP/1.1`,
+        )
+      ).body,
+    );
+    expect(older.requests[0].contentType).toBe(
+      "application/json; charset=utf-8",
+    );
+    expect(older.nextOffset).toBeNull();
+    const filteredOut = JSON.parse(
+      (
+        await exchange(
+          server,
+          `GET ${path}/requests?to=2000-01-01T00%3A00%3A00.000Z HTTP/1.1`,
+        )
+      ).body,
+    );
+    expect(filteredOut.requests).toEqual([]);
+    const exported = JSON.parse(
+      (await exchange(server, `GET ${path}/export?${filtered} HTTP/1.1`)).body,
+    );
+    expect(exported).toEqual({ endpointId: id, ...page });
+    expect(
+      (
+        await exchange(
+          server,
+          `GET ${path}/requests?method=POST&method=GET HTTP/1.1`,
+        )
+      ).status,
+    ).toBe(400);
+  } finally {
+    instance.close();
+  }
+});
+
+function jsonWire(method: string, path: string, value: unknown, headers = "") {
+  const body = Buffer.from(JSON.stringify(value));
+  return {
+    body,
+    head: `${method} ${path} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: ${body.length}${headers}`,
+  };
+}
+
+it("persists custom responses, rejects dangerous settings and preserves request capture", async () => {
+  const directory = mkdtempSync(".test-");
+  const config = readConfig({
+    DATABASE_PATH: join(directory, "phase3.sqlite"),
+  });
+  let instance = createApp(config);
+  try {
+    const server = createServer(instance.app);
+    const id = JSON.parse(
+      (await exchange(server, "POST /api/endpoints HTTP/1.1")).body,
+    ).id;
+    const path = `/api/endpoints/${id}/response`;
+    const response = {
+      status: 202,
+      contentType: "application/json",
+      body: '{"accepted":true}',
+      headers: [["X-Example", "validated"]],
+    };
+    for (const bad of [
+      { ...response, status: 101 },
+      { ...response, status: 204 },
+      { ...response, headers: [["Connection", "close"]] },
+      { ...response, headers: [["X-Frame-Options", "ALLOWALL"]] },
+      { ...response, headers: [["X-Example", "a\r\nb"]] },
+      { ...response, contentType: "text/html" },
+    ]) {
+      const wire = jsonWire("PUT", path, bad);
+      expect((await exchange(server, wire.head, wire.body)).status).toBe(400);
+    }
+    const valid = jsonWire("PUT", path, response);
+    expect((await exchange(server, valid.head, valid.body)).status).toBe(200);
+    instance.close();
+    instance = createApp(config);
+    const reopened = createServer(instance.app);
+    const result = await exchange(
+      reopened,
+      `POST /w/${id} HTTP/1.1\r\nContent-Length: 3`,
+      Buffer.from("abc"),
+    );
+    expect(result).toEqual({ status: 202, body: response.body });
+    const history = JSON.parse(
+      (await exchange(reopened, `GET /api/endpoints/${id}/requests HTTP/1.1`))
+        .body,
+    );
+    expect(history.requests[0].bodyBytes).toBe(3);
+    expect((await exchange(reopened, `DELETE ${path} HTTP/1.1`)).status).toBe(
+      200,
+    );
+    expect((await exchange(reopened, `POST /w/${id} HTTP/1.1`)).status).toBe(
+      204,
+    );
+  } finally {
+    instance.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("authorizes explicit replay, preserves bytes, and retains redacted audit metadata after reopening", async () => {
+  const directory = mkdtempSync(".test-");
+  const token = "a".repeat(40);
+  const config = readConfig({
+    DATABASE_PATH: join(directory, "audit.sqlite"),
+    REPLAY_TOKEN: token,
+    REPLAY_ALLOWED_ORIGINS: "https://approved.example.com",
+  });
+  const sends: {
+    destination: string;
+    method: string;
+    headers: [string, string][];
+    bytes: Buffer;
+  }[] = [];
+  const transport = async (
+    url: URL,
+    method: string,
+    headers: [string, string][],
+    bytes: Uint8Array,
+  ) => {
+    sends.push({
+      destination: url.href,
+      method,
+      headers,
+      bytes: Buffer.from(bytes),
+    });
+    return { status: 202, elapsedMs: 14, responseBytes: 2, error: null };
+  };
+  let instance = createApp(config, transport);
+  try {
+    const server = createServer(instance.app);
+    const id = JSON.parse(
+      (await exchange(server, "POST /api/endpoints HTTP/1.1")).body,
+    ).id;
+    const bytes = Buffer.from([255, 0, 85]);
+    const captured = await exchange(
+      server,
+      `PATCH /w/${id} HTTP/1.1\r\nContent-Type: application/octet-stream\r\nAuthorization: Bearer captured\r\nCookie: token=a\r\nContent-Length: 3`,
+      bytes,
+    );
+    expect(captured.status).toBe(204);
+    const { requests } = JSON.parse(
+      (await exchange(server, `GET /api/endpoints/${id}/requests HTTP/1.1`))
+        .body,
+    );
+    const path = `/api/endpoints/${id}/requests/${requests[0].id}/replays`;
+    const payload = {
+      destination: "https://approved.example.com/private/path?key=secret",
+      confirmed: true,
+    };
+    const auth = `\r\nAuthorization: Bearer ${token}`;
+    const noAuth = jsonWire("POST", path, payload);
+    expect((await exchange(server, noAuth.head, noAuth.body)).status).toBe(401);
+    const noConfirm = jsonWire(
+      "POST",
+      path,
+      { ...payload, confirmed: false },
+      auth,
+    );
+    expect(
+      (await exchange(server, noConfirm.head, noConfirm.body)).status,
+    ).toBe(400);
+    const blocked = jsonWire(
+      "POST",
+      path,
+      { ...payload, destination: "https://127.0.0.1/x" },
+      auth,
+    );
+    expect((await exchange(server, blocked.head, blocked.body)).status).toBe(
+      400,
+    );
+    expect(sends).toHaveLength(0);
+    const valid = jsonWire("POST", path, payload, auth);
+    expect((await exchange(server, valid.head, valid.body)).status).toBe(201);
+    expect(sends).toEqual([
+      {
+        destination: payload.destination,
+        method: "PATCH",
+        headers: [["Content-Type", "application/octet-stream"]],
+        bytes,
+      },
+    ]);
+    instance.close();
+    instance = createApp({ ...config, replayToken: undefined }, transport);
+    const reopened = createServer(instance.app);
+    const audited = await exchange(reopened, `GET ${path} HTTP/1.1`);
+    expect(audited.body).not.toContain("private/path");
+    expect(audited.body).not.toContain("secret");
+    expect(JSON.parse(audited.body)).toMatchObject({
+      enabled: false,
+      attempts: [
+        {
+          destinationOrigin: "https://approved.example.com",
+          status: 202,
+          elapsedMs: 14,
+        },
+      ],
+    });
+    expect((await exchange(reopened, valid.head, valid.body)).status).toBe(403);
+  } finally {
+    instance.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("migrates a populated version 1 SQLite database without altering IDs or bytes", async () => {
+  const directory = mkdtempSync(".test-");
+  const path = join(directory, "old.sqlite");
+  const id = "a".repeat(48);
+  const requestId = "b".repeat(48);
+  try {
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(path);
+    try {
+      db.exec(`
+        CREATE TABLE endpoints (id TEXT PRIMARY KEY NOT NULL, created_at TEXT NOT NULL) STRICT;
+        CREATE TABLE requests (sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
+          endpoint_id TEXT NOT NULL REFERENCES endpoints(id) ON DELETE CASCADE,
+          received_at TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, raw_query TEXT,
+          headers TEXT NOT NULL, trailers TEXT NOT NULL, content_type TEXT, body BLOB NOT NULL) STRICT;
+        CREATE INDEX endpoints_recent ON endpoints(created_at DESC, id DESC);
+        CREATE INDEX requests_recent ON requests(endpoint_id, sequence DESC);
+        PRAGMA user_version=1;
+      `);
+      db.prepare("INSERT INTO endpoints VALUES (?, ?)").run(
+        id,
+        "2026-12-18T08:00:00.000Z",
+      );
+      db.prepare(
+        "INSERT INTO requests VALUES (1, ?, ?, ?, 'POST', '/original', NULL, '[]', '[]', NULL, ?)",
+      ).run(
+        requestId,
+        id,
+        "2026-12-18T08:00:00.000Z",
+        Buffer.from([0, 255, 85]),
+      );
+    } finally {
+      db.close();
+    }
+    const app = createApp(readConfig({ DATABASE_PATH: path }));
+    try {
+      const server = createServer(app.app);
+      const result = await exchange(
+        server,
+        `GET /api/endpoints/${id}/requests/${requestId} HTTP/1.1`,
+      );
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.body)).toMatchObject({
+        id: requestId,
+        endpointId: id,
+        bodyBase64: "AP9V",
+      });
+      expect(
+        (await exchange(server, `GET /api/endpoints/${id}/response HTTP/1.1`))
+          .body,
+      ).toBe('{"response":null}');
+    } finally {
+      app.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });

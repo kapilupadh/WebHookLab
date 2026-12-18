@@ -151,10 +151,54 @@ frontend/
   test/                  React Testing Library tests
 ```
 
-Node's built-in `node:sqlite` avoids a separate database service and npm native addon. Its synchronous statements suit a small local, single-process workload. SQLite uses WAL, foreign keys, and an endpoint/history index. Requests reference their endpoint with cascade deletion at the schema level. Capture and pruning run in one transaction. On startup, the app initializes version 1 in a transaction and refuses unknown schema versions. Older captures are evicted when a new capture exceeds retention for that endpoint. SQLite may reuse freed space without shrinking the file.
+Node's built-in `node:sqlite` avoids a separate database service and npm native addon. Its synchronous statements suit a small local, single-process workload. SQLite uses WAL, foreign keys, and an endpoint/history index. Requests reference their endpoint with cascade deletion at the schema level. Capture and pruning run in one transaction. On startup, the app initializes the schema and migrates version 1 to version 2 in a transaction. Unknown schema versions are rejected. Older captures are evicted when a new capture exceeds retention for that endpoint. SQLite may reuse freed space without shrinking the file.
 
-## Local use and Phase 3 handoff
+## Phase 3 debugging tools
 
-The default listener binds to loopback. The inspection APIs have no authentication and expose stored headers, query values, and payloads to anyone who can reach them. Keep the backend local and use test payloads and disposable credentials. Full bodies and secret-bearing headers are excluded from default logs. CORS access is disabled, and endpoint creation rejects browser requests that declare a foreign origin.
+- **Search and filter.** Search captured paths and combine HTTP method, media type, and UTC date filters. Search excludes headers, query values, and payloads. Media types match without parameters such as charset. Newest stored requests appear first. Live captures can shift offset pages.
+- **Configure webhook response.** Open **Configure response**, choose a final status, set plain text or a JSON media type, and optionally add unique, non-reserved X-* response headers. Preview and save. A valid webhook is captured before the configured response is applied. **Reset to 204** restores the default empty response. Bodies are limited to 16 KiB.
+- **Compare requests.** Select a capture, open **Compare**, and pick another request from the same endpoint on the current history page. The inspector shows added, removed, and changed fields. Non-text bodies use SHA-256 and byte counts. Text previews have a length limit, while equality reflects the exact bytes.
+- **Export.** **Export history JSON** downloads at most 100 filtered summaries. **Export / cURL** downloads a capture with its exact Base64 body, and generates a command after you supply a destination. The default export keeps only ordinary representation headers. Other headers require an explicit opt-in. Query values and body data may still contain secrets.
 
-Limits apply to the request target (8 KiB), initial header parsing (16 KiB), stored header and trailer fields (16 KiB combined), body bytes, endpoint count, and retained history. Size limits bound live records, and the SQLite file may retain previously allocated space. External senders cannot reach loopback directly. The dashboard only summarizes the latest 12 retained captures. Offset pages can shift when new requests arrive or old requests are evicted. Body previews are capped at 32,000 characters and clearly labeled when truncated. Downloads contain the full bytes. Phase 3 could add authentication and authorization, request search, signature verification, replay, and durable event fan-out for multiple processes.
+Generated cURL commands use POSIX shell quoting for shells such as bash and zsh. For a request with a body, use **Download exact bytes** and run the command from the folder containing the named file. The command uses curl's binary upload mode. PowerShell and CMD require different quoting. Captured HEAD requests with a body cannot be exported as a cURL command. Generating a command does not send it.
+
+### Replay setup and limits
+
+Replay is disabled by default and always disabled with `NODE_ENV=production`. For local testing against an HTTPS destination you control, generate a private operator token:
+
+```sh
+node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))'
+```
+
+Set `REPLAY_TOKEN` in the backend environment and set `REPLAY_ALLOWED_ORIGINS` to a comma-separated list of exact HTTPS origins on port 443. Restart the backend. Never put the token in a Vite environment variable.
+
+Open **Replay** in the inspector, enter the complete destination URL, review and edit the outbound headers, enter the operator token, and confirm one send. The captured body is sent unchanged. Authorization, cookies, signatures, and other custom headers are excluded by default. The audit record stores the capture ID, destination origin, method, UTC attempt time, status, byte count, elapsed time, and a bounded error message. It omits the destination path and query, replay token, headers, and response body. History shows the latest 25 attempts for a capture, with up to 100 attempts retained per endpoint.
+
+Replay connects only to a checked public IPv4 address for an allowlisted DNS name and verifies TLS against that name. Prohibited DNS results, literal IPs, embedded credentials, fragments, non-HTTPS URLs, nonstandard ports, and the configured receiver origin are rejected. IPv6 replay is unsupported. HTTP redirects are never followed. Limits are 1 MiB outbound, 64 KiB inbound, 8 KiB response headers, two concurrent sends, and four seconds total. Trailers are not replayed. A timeout or response limit does not undo a request the destination already received. The UI never retries a send automatically.
+
+### Debug API additions
+
+Management endpoints, including existing inspection routes, now require a loopback peer and loopback Host. The webhook receiver remains separate. Keep this app local and do not expose the management API through a public reverse proxy or tunnel.
+
+| Method and path                                       | Result                                                                                                                                                 |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/endpoints/:id/requests`                     | Existing history with optional `method`, `from`, `to`, `contentType`, and `q` filters. API date bounds are UTC ISO strings with millisecond precision. |
+| `GET /api/endpoints/:id/export`                       | Filtered history summaries, up to 100 per call.                                                                                                        |
+| `GET /api/endpoints/:id/response`                     | Saved response settings or `{"response":null}`.                                                                                                        |
+| `PUT /api/endpoints/:id/response`                     | Save validated `status`, `contentType`, `body`, and `headers` name/value pairs.                                                                        |
+| `DELETE /api/endpoints/:id/response`                  | Reset the receiver to empty HTTP 204.                                                                                                                  |
+| `GET /api/endpoints/:id/requests/:requestId/replays`  | Replay availability and recent attempts.                                                                                                               |
+| `POST /api/endpoints/:id/requests/:requestId/replays` | Replay using a bearer operator token and JSON with `destination`, `confirmed: true`, and optional edited header pairs.                                 |
+
+```sh
+curl -fsS -X PUT "$base/api/endpoints/$id/response" \
+  -H 'Content-Type: application/json' \
+  --data '{"status":202,"contentType":"text/plain","body":"accepted","headers":[["X-Debug","test"]]}'
+curl -fsS "$base/api/endpoints/$id/requests?method=POST&contentType=application%2Fjson&limit=20"
+```
+
+### Migration and tests
+
+Schema version 2 adds `endpoint_responses`, `replay_attempts`, and indexes for endpoint-scoped method, date, and replay lookups. Existing endpoint IDs and request BLOBs are preserved. Replay audit records can outlive capture retention and remain scoped to their endpoint.
+
+Run `npm test` and `npm run test:frontend`. Where loopback binds are unavailable, `npx --no-install vitest run test/in-process.test.ts test/replay.test.ts` exercises HTTP, SQLite, migrations, and replay. Replay tests use mock DNS and transport and do not contact external servers. The local inspection API has no user accounts or multi-tenant access controls. Use disposable credentials and keep captures and exports local.

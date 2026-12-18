@@ -5,10 +5,15 @@ import { openDatabase } from "./db/database.ts";
 import { createRepository } from "./db/repository.ts";
 import { createRequestEvents } from "./events/request-events.ts";
 import { handleError, HttpError, notFound, securityHeaders } from "./http.ts";
+import { debugRoutes, localManagement } from "./debug/routes.ts";
+import type { createReplay } from "./debug/replay.ts";
 import { endpointRoutes } from "./routes/endpoints.ts";
 import { webhookRoutes } from "./routes/webhooks.ts";
 
-export function createApp(config: Config) {
+export function createApp(
+  config: Config,
+  replay?: ReturnType<typeof createReplay>,
+) {
   const db = openDatabase(config.databasePath);
   try {
     const repository = createRepository(db, config);
@@ -30,10 +35,15 @@ export function createApp(config: Config) {
     app.get("/api/health", (_req, res) => {
       res.json({ status: "ok", timestamp: new Date().toISOString() });
     });
-    app.get("/api/activity", (_req, res) => {
+    app.get("/api/activity", localManagement, (_req, res) => {
       res.json(repository.activity());
     });
-    app.use("/api/endpoints", endpointRoutes(repository, config, events));
+    app.use(
+      "/api/endpoints",
+      localManagement,
+      debugRoutes(repository, config, replay),
+      endpointRoutes(repository, config, events),
+    );
     app.use("/w", webhookRoutes(repository, config, events));
     app.use(() => {
       throw notFound();

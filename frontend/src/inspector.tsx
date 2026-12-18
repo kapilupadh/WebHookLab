@@ -3,18 +3,14 @@ import { Download, FileCode2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "./api";
-import type { RequestDetails } from "./api";
+import type { RequestDetails, RequestSummary } from "./api";
+import { RequestTools } from "./request-tools";
+import { pairs } from "./debug-utils";
 import { formatBytes, Method, QueryError, State, timestamp } from "./ui";
 
 const previewLimit = 32_000;
 const jsonToken =
   /("(?:\\.|[^"\\])*"\s*:)|("(?:\\.|[^"\\])*")|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
-
-function pairs(fields: string[]) {
-  return fields.flatMap((name, index): [string, string][] =>
-    index % 2 === 0 ? [[name, fields[index + 1] ?? ""]] : [],
-  );
-}
 
 function Fields({ rows, empty }: { rows: [string, string][]; empty: string }) {
   if (!rows.length) return <p className="muted">{empty}</p>;
@@ -194,9 +190,11 @@ function Details({ request }: { request: RequestDetails }) {
 export function Inspector({
   endpointId,
   requestId,
+  rows,
 }: {
   endpointId: string;
   requestId?: string;
+  rows: RequestSummary[];
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -231,7 +229,10 @@ export function Inspector({
       ) : detail.error ? (
         <QueryError error={detail.error} retry={() => void detail.refetch()} />
       ) : (
-        <Details key={requestId} request={detail.data} />
+        <div key={requestId}>
+          <RequestTools request={detail.data} rows={rows} />
+          <Details request={detail.data} />
+        </div>
       )}
     </section>
   );

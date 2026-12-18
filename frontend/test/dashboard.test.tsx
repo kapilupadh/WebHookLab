@@ -263,3 +263,172 @@ describe("dashboard", () => {
     await waitFor(() => expect(stream.close).toHaveBeenCalledOnce());
   });
 });
+
+it("requires a separate replay confirmation and sends edited headers only on submit", async () => {
+  const defaults = fetchMock.getMockImplementation();
+  fetchMock.mockImplementation(async (path, options) => {
+    if (path.endsWith("/replays")) {
+      if (!options?.method) return json({ enabled: true, attempts: [] });
+      return json(
+        {
+          id: "f".repeat(48),
+          requestId,
+          destinationOrigin: "https://receiver.example.com",
+          attemptedAt: row.receivedAt,
+          method: "POST",
+          status: 202,
+          elapsedMs: 31,
+          responseBytes: 0,
+          error: null,
+        },
+        201,
+      );
+    }
+    if (!defaults) throw new Error("Missing API mock");
+    return defaults(path, options);
+  });
+  mount(`/endpoints/${endpointId}/requests/${requestId}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Replay" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Replay captured request",
+  });
+  const send = await within(dialog).findByRole("button", {
+    name: "Confirm and send",
+  });
+  expect(send).toHaveProperty("disabled", true);
+  expect(
+    fetchMock.mock.calls.some(([, options]) => options?.method === "POST"),
+  ).toBe(false);
+  fireEvent.change(within(dialog).getByLabelText("Destination URL"), {
+    target: { value: "https://receiver.example.com/receive" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Operator token"), {
+    target: { value: "my-test-token" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Outbound headers"), {
+    target: { value: "X-Edited: allowed" },
+  });
+  fireEvent.click(within(dialog).getByRole("checkbox"));
+  fireEvent.click(send);
+  await within(dialog).findByText("HTTP 202 · 31 ms");
+  const mutation = fetchMock.mock.calls.find(
+    ([path, options]) =>
+      path.endsWith("/replays") && options?.method === "POST",
+  );
+  expect(JSON.parse(String(mutation?.[1]?.body))).toEqual({
+    destination: "https://receiver.example.com/receive",
+    confirmed: true,
+    headers: [["X-Edited", "allowed"]],
+  });
+});
+
+it("compares two requests from the same history and renders changed text as data", async () => {
+  const other = {
+    ...row,
+    id: "e".repeat(48),
+    method: "PATCH",
+    path: "/different",
+  };
+  history = [row, other];
+  const defaults = fetchMock.getMockImplementation();
+  fetchMock.mockImplementation(async (path, options) => {
+    if (path.endsWith(other.id))
+      return json({
+        ...details,
+        ...other,
+        bodyText: "different",
+        bodyBase64: btoa("different"),
+      });
+    if (!defaults) throw new Error("Missing API mock");
+    return defaults(path, options);
+  });
+  const view = mount(`/endpoints/${endpointId}/requests/${requestId}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Compare" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Compare requests",
+  });
+  fireEvent.change(within(dialog).getByRole("combobox"), {
+    target: { value: other.id },
+  });
+  expect(await within(dialog).findByText("Exact bytes differ.")).toBeTruthy();
+  expect(within(dialog).getAllByText("≠ Changed").length).toBeGreaterThan(0);
+  expect(within(dialog).getByText(payload)).toBeTruthy();
+  expect(view.container.querySelector("img")).toBeNull();
+});
+
+it("debounces path search and clears filters", async () => {
+  mount(`/endpoints/${endpointId}`);
+  await screen.findByRole("link", { name: /captured-event/ });
+  fireEvent.change(
+    screen.getByRole("searchbox", { name: "Search request paths" }),
+    { target: { value: "captured" } },
+  );
+  expect(
+    fetchMock.mock.calls.some(([path]) => path.includes("q=captured")),
+  ).toBe(false);
+  await waitFor(() =>
+    expect(
+      fetchMock.mock.calls.some(([path]) => path.includes("q=captured")),
+    ).toBe(true),
+  );
+  const calls = fetchMock.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  await waitFor(() =>
+    expect(
+      fetchMock.mock.calls
+        .slice(calls)
+        .some(
+          ([path]) => path === endpointPath + "/requests?limit=20&offset=0",
+        ),
+    ).toBe(true),
+  );
+});
+
+it("previews, saves, and resets endpoint response settings", async () => {
+  const defaults = fetchMock.getMockImplementation();
+  fetchMock.mockImplementation(async (path, options) => {
+    if (path.endsWith("/response")) {
+      return json({
+        response:
+          options?.method === "PUT" ? JSON.parse(String(options.body)) : null,
+      });
+    }
+    if (!defaults) throw new Error("Missing API mock");
+    return defaults(path, options);
+  });
+  mount(`/endpoints/${endpointId}`);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Configure response" }),
+  );
+  const dialog = await screen.findByRole("dialog", {
+    name: "Webhook response",
+  });
+  fireEvent.change(await within(dialog).findByLabelText("Status"), {
+    target: { value: "202" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Response Content-Type"), {
+    target: { value: "text/plain" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Response body"), {
+    target: { value: "<em>literal</em>" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+  expect(dialog.querySelector("pre")?.textContent).toContain(
+    "<em>literal</em>",
+  );
+  expect(dialog.querySelector("em")).toBeNull();
+  fireEvent.click(
+    within(dialog).getByRole("button", { name: "Save response" }),
+  );
+  await within(dialog).findByRole("status");
+  expect(fetchMock).toHaveBeenCalledWith(
+    endpointPath + "/response",
+    expect.objectContaining({ method: "PUT" }),
+  );
+  fireEvent.click(within(dialog).getByRole("button", { name: "Reset to 204" }));
+  await waitFor(() =>
+    expect(
+      (within(dialog).getByLabelText("Status") as HTMLInputElement).value,
+    ).toBe("204"),
+  );
+});

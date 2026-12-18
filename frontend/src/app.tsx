@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -27,6 +27,8 @@ import {
 import heroImage from "./assets/workspace-landscape.jpg";
 import { ThemeSwitcher } from "./theme";
 import { api, ApiError, endpointKey, historyKey, isId } from "./api";
+import type { Filters } from "./api";
+import { HistoryFilters, ResponseSettings } from "./debug-controls";
 import { Inspector } from "./inspector";
 import { useLiveRequests } from "./use-live";
 import {
@@ -318,11 +320,21 @@ function EndpointHistory({
   id: string;
   requestId?: string;
 }) {
-  const [offset, setOffset] = useState(0);
+  const [{ offset, filters }, setPage] = useState<{
+    offset: number;
+    filters: Filters;
+  }>({ offset: 0, filters: {} });
+  const changeFilters = useCallback((next: Filters) => {
+    setPage((previous) =>
+      JSON.stringify(previous.filters) === JSON.stringify(next)
+        ? previous
+        : { offset: 0, filters: next },
+    );
+  }, []);
   const status = useLiveRequests(id);
   const history = useQuery({
-    queryKey: [...historyKey(id), offset],
-    queryFn: ({ signal }) => api.history(id, offset, signal),
+    queryKey: [...historyKey(id), offset, filters],
+    queryFn: ({ signal }) => api.history(id, offset, signal, filters),
   });
   return (
     <div className="inspection-grid">
@@ -338,6 +350,11 @@ function EndpointHistory({
             <CircleDot size={13} /> {status}
           </span>
         </div>
+        <HistoryFilters
+          endpointId={id}
+          filters={filters}
+          change={changeFilters}
+        />
         {history.isPending ? (
           <State title="Loading history" kind="loading" />
         ) : history.error && !history.data ? (
@@ -357,17 +374,24 @@ function EndpointHistory({
             ) : (
               <State
                 title={
-                  offset ? "No requests on this page" : "Waiting for webhooks"
+                  Object.keys(filters).length
+                    ? "No matching requests"
+                    : offset
+                      ? "No requests on this page"
+                      : "Waiting for webhooks"
                 }
               >
-                Send an HTTP request to the receiver URL above. Captured
-                requests will appear here automatically.
+                {Object.keys(filters).length
+                  ? "Adjust or clear filters to find captured requests."
+                  : "Send an HTTP request to the receiver URL above. Captured requests will appear here automatically."}
               </State>
             )}
             <Pager
               offset={offset}
               next={history.data?.nextOffset ?? null}
-              change={setOffset}
+              change={(next) =>
+                setPage((previous) => ({ ...previous, offset: next }))
+              }
             />
           </>
         )}
@@ -377,13 +401,18 @@ function EndpointHistory({
           Select a request from the history.
         </State>
       ) : (
-        <Inspector endpointId={id} requestId={requestId} />
+        <Inspector
+          endpointId={id}
+          requestId={requestId}
+          rows={history.data?.requests ?? []}
+        />
       )}
     </div>
   );
 }
 
 function EndpointPage() {
+  const [settings, setSettings] = useState(false);
   const { id, requestId } = useParams();
   const valid = isId(id);
   const endpoint = useQuery({
@@ -430,6 +459,20 @@ function EndpointPage() {
             </div>
             <CopyButton key={id} value={endpoint.data.receiverUrl} />
           </section>
+          <div className="endpoint-tools">
+            <button
+              className="button secondary"
+              onClick={() => setSettings(true)}
+            >
+              Configure response
+            </button>
+          </div>
+          {settings && (
+            <ResponseSettings
+              endpointId={id}
+              close={() => setSettings(false)}
+            />
+          )}
           <EndpointHistory key={id} id={id} requestId={requestId} />
         </>
       )}
