@@ -69,3 +69,32 @@ describe("safe request exports", () => {
     expect(() => parseHeaders("Bad Header: value")).toThrow();
   });
 });
+
+it("uses cURL HEAD mode only for bodyless HEAD requests and strips nominated headers", () => {
+  const destination = "https://receiver.example.com/capture";
+  expect(() =>
+    curlCommand({ ...capture, method: "HEAD" }, destination),
+  ).toThrow(/HEAD requests with a body/);
+  const head = curlCommand(
+    {
+      ...capture,
+      method: "HEAD",
+      bodyBytes: 0,
+      bodyBase64: "",
+      rawHeaders: [
+        "Connection",
+        "X-Trace",
+        "X-Trace",
+        "drop-this",
+        "X-Other",
+        "keep-this",
+      ],
+    },
+    destination,
+    true,
+  );
+  expect(head).toContain("--head");
+  expect(head).not.toContain("--data-binary");
+  expect(head).not.toContain("drop-this");
+  expect(head).toContain("keep-this");
+});

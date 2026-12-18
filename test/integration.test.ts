@@ -9,9 +9,11 @@ import { readConfig } from "../src/config.ts";
 
 let directory: string;
 let config: ReturnType<typeof readConfig>;
+let cookie: string;
+let csrf: string;
 let instance: ReturnType<typeof createApp> | undefined;
 
-beforeEach(() => {
+beforeEach(async () => {
   directory = mkdtempSync(".test-");
   config = readConfig({
     DATABASE_PATH: join(directory, "test.sqlite"),
@@ -21,6 +23,17 @@ beforeEach(() => {
     MAX_ENDPOINTS: "4",
   });
   instance = createApp(config);
+  const login = await supertest(instance.app)
+    .post("/api/auth/register")
+    .set("Origin", config.apiBaseUrl)
+    .send({
+      email: "regression@example.com",
+      password: "fixture password with adequate length",
+    })
+    .expect(201);
+  const headers = login.headers["set-cookie"] as unknown as string[];
+  cookie = headers[0]?.split(";")[0] ?? "";
+  csrf = login.body.csrfToken;
 });
 
 afterEach(() => {
@@ -30,7 +43,28 @@ afterEach(() => {
 
 function api() {
   if (!instance) throw new Error("Test application is closed");
-  return supertest(instance.app);
+  const client = supertest(instance.app);
+  function send(
+    method: "get" | "post" | "put" | "patch" | "delete" | "head" | "options",
+    path: string,
+  ) {
+    const request = client[method](path);
+    return path.startsWith("/api/")
+      ? request
+          .set("Origin", config.apiBaseUrl)
+          .set("Cookie", cookie)
+          .set("X-CSRF-Token", csrf)
+      : request;
+  }
+  return {
+    get: (path: string) => send("get", path),
+    post: (path: string) => send("post", path),
+    put: (path: string) => send("put", path),
+    patch: (path: string) => send("patch", path),
+    delete: (path: string) => send("delete", path),
+    head: (path: string) => send("head", path),
+    options: (path: string) => send("options", path),
+  };
 }
 
 async function createEndpoint(): Promise<string> {
@@ -90,7 +124,7 @@ describe("management API", () => {
       .expect(400)
       .expect(({ body }) => expect(body.error.code).toBe("invalid_id"));
     await api().post("/w/%ZZ").expect(400);
-    await api().post("/w/no").expect(400);
+    await api().post("/w/no").expect(404);
     await api().get(`/api/endpoints/${missing}`).expect(404);
     await api().get(`/api/endpoints/${missing}/requests`).expect(404);
     await api().post(`/w/${missing}`).expect(404);

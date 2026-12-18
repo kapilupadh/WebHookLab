@@ -9,8 +9,8 @@ A webhook is an HTTP request that one system sends to another when an event occu
 Use Node.js 26 LTS (26.13 or later in the 26.x line) and npm. curl and jq are useful for the walkthrough.
 
 ```sh
-npm install
-npm --prefix frontend install
+npm ci
+npm --prefix frontend ci
 cp .env.example .env
 cp frontend/.env.example frontend/.env
 npm run dev
@@ -22,7 +22,7 @@ In a second terminal, start the frontend:
 npm run dev:frontend
 ```
 
-Open **http://127.0.0.1:5173**. Use that exact origin with the default `DASHBOARD_ORIGIN`. Click **Create endpoint**, then **Copy URL** on its detail page. Paste the URL into the curl command below. The new request appears in **Request history**. Select it to inspect **Body**, **Headers**, **Query**, or **Raw**. **Download exact bytes** saves the complete body, including binary or compressed payloads.
+Open **http://127.0.0.1:5173**. Use that exact origin with the default `DASHBOARD_ORIGIN`. Register or sign in, click **Create endpoint**, then **Copy URL** on its detail page. Paste the URL into the curl command below. The new request appears in **Request history**. Select it to inspect **Body**, **Headers**, **Query**, or **Raw**. **Download exact bytes** saves the complete body, including binary or compressed payloads.
 
 To run the compiled backend and build the dashboard bundle:
 
@@ -78,13 +78,25 @@ Decode `bodyBase64` to recover the bytes. `bodyText` contains UTF-8 JSON, plain 
 
 ## End-to-end example
 
-With either server command running on the default port:
+With the apps running on their default ports, create a local account in the dashboard. Sign in from a terminal to exercise the management API, then send a webhook with no session cookie:
 
 ```sh
 base=http://127.0.0.1:3000
 curl -fsS "$base/api/health"
 
-endpoint=$(curl -fsS -X POST "$base/api/endpoints")
+umask 077
+jar=$(mktemp)
+trap 'rm -f "$jar"' EXIT
+printf 'Account password: '
+read -rs password
+printf '\n'
+login=$(printf '%s' "$password" | jq -Rs '{email:"developer@example.com",password:.}' |
+  curl -fsS -c "$jar" -H "Origin: $base" -H 'Content-Type: application/json' \
+    --data-binary @- "$base/api/auth/login")
+unset password
+csrf=$(printf '%s' "$login" | jq -r .csrfToken)
+
+endpoint=$(curl -fsS -b "$jar" -H "Origin: $base" -H "X-CSRF-Token: $csrf" -X POST "$base/api/endpoints")
 id=$(printf '%s' "$endpoint" | jq -r .id)
 receiver=$(printf '%s' "$endpoint" | jq -r .receiverUrl)
 
@@ -93,12 +105,12 @@ curl -i -X POST "$receiver?source=demo&tag=one&tag=two" \
   -H 'X-Event: demo.created' \
   --data-binary '{"event":"demo.created","hello":"world"}'
 
-curl -fsS "$base/api/endpoints"
-curl -fsS "$base/api/endpoints/$id"
-history=$(curl -fsS "$base/api/endpoints/$id/requests?limit=10")
+curl -fsS -b "$jar" "$base/api/endpoints"
+curl -fsS -b "$jar" "$base/api/endpoints/$id"
+history=$(curl -fsS -b "$jar" "$base/api/endpoints/$id/requests?limit=10")
 printf '%s\n' "$history" | jq .
 request_id=$(printf '%s' "$history" | jq -r '.requests[0].id')
-curl -fsS "$base/api/endpoints/$id/requests/$request_id" | jq .
+curl -fsS -b "$jar" "$base/api/endpoints/$id/requests/$request_id" | jq .
 ```
 
 Restart the server with the same database path and rerun the history and detail requests using the same IDs.
@@ -151,7 +163,7 @@ frontend/
   test/                  React Testing Library tests
 ```
 
-Node's built-in `node:sqlite` avoids a separate database service and npm native addon. Its synchronous statements suit a small local, single-process workload. SQLite uses WAL, foreign keys, and an endpoint/history index. Requests reference their endpoint with cascade deletion at the schema level. Capture and pruning run in one transaction. On startup, the app initializes the schema and migrates version 1 to version 2 in a transaction. Unknown schema versions are rejected. Older captures are evicted when a new capture exceeds retention for that endpoint. SQLite may reuse freed space without shrinking the file.
+Node's built-in `node:sqlite` avoids a separate database service and npm native addon. Its synchronous statements suit a small local, single-process workload. SQLite uses WAL, foreign keys, and an endpoint/history index. Requests reference their endpoint with cascade deletion at the schema level. Capture and pruning run in one transaction. On startup, the app initializes the schema and migrates supported versions 1 and 2 to version 3 in a transaction. Unknown schema versions are rejected. Older captures are evicted when a new capture exceeds retention for that endpoint. SQLite may reuse freed space without shrinking the file.
 
 ## Phase 3 debugging tools
 
@@ -178,7 +190,7 @@ Replay connects only to a checked public IPv4 address for an allowlisted DNS nam
 
 ### Debug API additions
 
-Management endpoints, including existing inspection routes, now require a loopback peer and loopback Host. The webhook receiver remains separate. Keep this app local and do not expose the management API through a public reverse proxy or tunnel.
+Management requires an authenticated owner session. Development additionally requires a loopback peer and Host. Production management and receivers are served only through the configured HTTPS origin. Replay remains disabled in production.
 
 | Method and path                                       | Result                                                                                                                                                 |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -191,14 +203,39 @@ Management endpoints, including existing inspection routes, now require a loopba
 | `POST /api/endpoints/:id/requests/:requestId/replays` | Replay using a bearer operator token and JSON with `destination`, `confirmed: true`, and optional edited header pairs.                                 |
 
 ```sh
-curl -fsS -X PUT "$base/api/endpoints/$id/response" \
+curl -fsS -b "$jar" -H "Origin: $base" -H "X-CSRF-Token: $csrf" -X PUT "$base/api/endpoints/$id/response" \
   -H 'Content-Type: application/json' \
   --data '{"status":202,"contentType":"text/plain","body":"accepted","headers":[["X-Debug","test"]]}'
-curl -fsS "$base/api/endpoints/$id/requests?method=POST&contentType=application%2Fjson&limit=20"
+curl -fsS -b "$jar" "$base/api/endpoints/$id/requests?method=POST&contentType=application%2Fjson&limit=20"
 ```
 
 ### Migration and tests
 
 Schema version 2 adds `endpoint_responses`, `replay_attempts`, and indexes for endpoint-scoped method, date, and replay lookups. Existing endpoint IDs and request BLOBs are preserved. Replay audit records can outlive capture retention and remain scoped to their endpoint.
 
-Run `npm test` and `npm run test:frontend`. Where loopback binds are unavailable, `npx --no-install vitest run test/in-process.test.ts test/replay.test.ts` exercises HTTP, SQLite, migrations, and replay. Replay tests use mock DNS and transport and do not contact external servers. The local inspection API has no user accounts or multi-tenant access controls. Use disposable credentials and keep captures and exports local.
+Run `npm test` and `npm run test:frontend`. Where loopback binds are unavailable, `npx --no-install vitest run --exclude test/integration.test.ts` exercises HTTP, SQLite, migrations, and replay. Replay tests use mock DNS and transport and do not contact external servers. Use disposable credentials for local testing. Captures and exports can contain secrets even when authorization headers are omitted.
+
+## Accounts and data ownership
+
+Register and sign in from the dashboard. Account settings show the current identity and let users change their password or sign out. A password change revokes all existing sessions and opens a new current session. Passwords are salted using scrypt (N=131072, r=8, p=1). Sessions use random 256-bit cookie tokens, stored only as SHA-256 hashes server-side. Session tokens are never stored in browser localStorage. Production cookies are Secure, HttpOnly, host-bound, and SameSite=Lax. Management writes require an allowed Origin and, for authenticated operations, a session-bound CSRF header. The frontend and API must share an origin; cross-origin credentialed requests are unsupported.
+
+| Method and path                        | Purpose                                                                                   |
+| -------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `POST /api/auth/register`              | Register with email and a password of at least 15 characters, if registration is enabled. |
+| `POST /api/auth/login`                 | Sign in and rotate the current session cookie.                                            |
+| `GET /api/auth/me`                     | Get the current user, session expiry, and CSRF token.                                     |
+| `POST /api/auth/logout`                | Revoke the current session.                                                               |
+| `POST /api/auth/password`              | Change the password using the current password and rotate the session.                    |
+| `POST /api/endpoints/:id/rotate`       | Generate a new public receiver URL and invalidate the old one.                            |
+| `GET /api/health` and `GET /api/ready` | Liveness and a read-only SQLite readiness probe.                                          |
+
+Password reset is off in the bundled server. The optional ResetDelivery adapter can integrate a real email provider. Only an embedding application that supplies an adapter mounts `POST /api/auth/reset/request` and `POST /api/auth/reset/complete`. Tokens are hashed, expire in 20 minutes, and are consumed once. Delivery receives the token privately. Reset responses and application logs omit it.
+
+Schema version 3 adds users, sessions, password reset token storage, and endpoint ownership and receiver identifiers. Requests, response settings, and replay attempts inherit ownership through their endpoint. Existing endpoints stay unclaimed and their history stays hidden until an administrator assigns each endpoint explicitly. Public receiver URLs remain callable. Rotate a claimed endpoint from the dashboard when you need to retire its old URL.
+
+```sh
+npm run db:migrate
+npm run db:claim -- developer@example.com ENDPOINT_ID
+```
+
+Back up the database first. Claim only endpoints whose ownership you can establish. The CLI refuses already claimed endpoints. See [Deployment and operations](docs/deployment.md) for configuration, HTTPS, backup, restore, and rollout checks.

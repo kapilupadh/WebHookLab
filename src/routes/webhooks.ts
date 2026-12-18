@@ -4,7 +4,9 @@ import { maxHeaderBytes } from "../config.ts";
 import type { Config } from "../config.ts";
 import type { Repository } from "../db/repository.ts";
 import type { RequestEvents } from "../events/request-events.ts";
-import { HttpError, notFound, validateId } from "../http.ts";
+import { captureHeaders } from "../security/capture-headers.ts";
+import { createLimiter, ipLimit } from "../security/limits.ts";
+import { HttpError, notFound } from "../http.ts";
 
 export function webhookRoutes(
   repository: Repository,
@@ -13,22 +15,41 @@ export function webhookRoutes(
 ) {
   const router = Router({ strict: true, caseSensitive: true });
 
+  const perEndpoint = createLimiter(config.ingestPerMinute, 60_000);
+  const global = createLimiter(1200, 60_000);
+  let active = 0;
+  router.use(ipLimit(300));
   router.all("/:id", async (req, res) => {
     if (req.method === "TRACE" || req.method === "CONNECT") {
       throw new HttpError(405, "method_not_allowed", "Method not allowed");
     }
-    const endpointId = validateId(req.params.id, "endpoint ID");
-    if (!repository.getEndpoint(endpointId)) throw notFound();
-
+    const receiverId = req.params.id;
+    const receiver =
+      receiverId && /^[a-f0-9]{48}$/.test(receiverId)
+        ? repository.getReceiver(receiverId)
+        : undefined;
+    if (!receiver) throw notFound();
+    const endpointId = receiver.id;
+    perEndpoint(endpointId);
+    global("ingest");
+    if (active >= 8)
+      throw new HttpError(429, "receiver_busy", "Try again later");
     const receivedAt = new Date().toISOString();
     const target = req.originalUrl;
     const queryStart = target.indexOf("?");
     const path = queryStart < 0 ? target : target.slice(0, queryStart);
     const rawQuery = queryStart < 0 ? null : target.slice(queryStart + 1);
-    const body = await getRawBody(req, {
-      limit: config.maxBodyBytes,
-      length: req.headers["content-length"],
-    });
+    active += 1;
+    let body: Buffer;
+    try {
+      body = await getRawBody(req, {
+        limit: config.maxBodyBytes,
+        length: req.headers["content-length"],
+      });
+    } finally {
+      active -= 1;
+    }
+    if (!repository.getReceiver(receiverId ?? "")) throw notFound();
     const metadataBytes = [...req.rawHeaders, ...req.rawTrailers].reduce(
       (size, field) => size + Buffer.byteLength(field, "latin1") + 2,
       0,
@@ -47,8 +68,8 @@ export function webhookRoutes(
       method: req.method,
       path,
       rawQuery,
-      headers: req.rawHeaders,
-      trailers: req.rawTrailers,
+      headers: captureHeaders(req.rawHeaders),
+      trailers: captureHeaders(req.rawTrailers),
       contentType: req.headers["content-type"] ?? null,
       body,
     });

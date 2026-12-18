@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { z } from "zod";
 
 const positiveInteger = (max: number, fallback: number) =>
@@ -21,6 +22,22 @@ const httpOrigin = z.url({ protocol: /^https?$/ }).refine((value) => {
 }, "Expected an HTTP(S) origin without credentials, path, query or fragment");
 
 const schema = z.object({
+  NODE_ENV: z.enum(["development", "test", "production"]).optional(),
+  ALLOW_REGISTRATION: z.enum(["true", "false"]).optional(),
+  TRUSTED_PROXY_CIDRS: z.string().max(512).optional(),
+  MAX_USERS: positiveInteger(10000, 100),
+  ENDPOINTS_PER_USER: positiveInteger(1000, 20),
+  SESSION_HOURS: positiveInteger(168, 12),
+  RETENTION_DAYS: z
+    .string()
+    .regex(/^(0|[1-9]\d*)$/)
+    .transform(Number)
+    .pipe(z.number().int().max(365))
+    .optional()
+    .transform((value) => value ?? 0),
+  ENDPOINT_STORAGE_MIB: positiveInteger(256, 32),
+  DATABASE_STORAGE_MIB: positiveInteger(16384, 1024),
+  INGEST_PER_MINUTE: positiveInteger(6000, 120),
   HOST: z.string().trim().min(1).default("127.0.0.1"),
   PORT: positiveInteger(65535, 3000),
   API_BASE_URL: httpOrigin.optional(),
@@ -48,20 +65,71 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
     );
   }
   const values = result.data;
+  const production = values.NODE_ENV === "production";
+  const apiBaseUrl = new URL(
+    values.API_BASE_URL ?? `http://127.0.0.1:${values.PORT}`,
+  ).origin;
+  const dashboardOrigin = values.DASHBOARD_ORIGIN
+    ? new URL(values.DASHBOARD_ORIGIN).origin
+    : undefined;
+  const trustedProxies = (values.TRUSTED_PROXY_CIDRS ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  for (const entry of trustedProxies) {
+    const [ip, bits, extra] = entry.split("/");
+    const family = isIP(ip ?? "");
+    if (
+      !family ||
+      extra !== undefined ||
+      (bits !== undefined &&
+        (!/^[1-9]\d*$/.test(bits) || Number(bits) > (family === 4 ? 32 : 128)))
+    ) {
+      throw new Error("Invalid configuration: TRUSTED_PROXY_CIDRS");
+    }
+  }
+  if (
+    production &&
+    (!apiBaseUrl.startsWith("https://") ||
+      !trustedProxies.length ||
+      (dashboardOrigin && dashboardOrigin !== apiBaseUrl) ||
+      values.DATABASE_PATH === ":memory:")
+  ) {
+    throw new Error(
+      "Invalid configuration: production requires an HTTPS API_BASE_URL, explicit trusted proxies, same-origin dashboard and persistent SQLite",
+    );
+  }
+  if (!production && !["127.0.0.1", "::1", "localhost"].includes(values.HOST)) {
+    throw new Error("Invalid configuration: development HOST must be loopback");
+  }
+  if (
+    values.ENDPOINT_STORAGE_MIB * 1024 * 1024 <
+    values.MAX_BODY_BYTES + 128 * 1024
+  ) {
+    throw new Error(
+      "Invalid configuration: ENDPOINT_STORAGE_MIB must cover MAX_BODY_BYTES plus metadata",
+    );
+  }
   return {
     host: values.HOST,
     port: values.PORT,
-    apiBaseUrl: new URL(
-      values.API_BASE_URL ?? `http://127.0.0.1:${values.PORT}`,
-    ).origin,
-    dashboardOrigin:
-      values.DASHBOARD_ORIGIN === undefined
-        ? undefined
-        : new URL(values.DASHBOARD_ORIGIN).origin,
-    replayToken:
-      env.NODE_ENV === "production" ? undefined : values.REPLAY_TOKEN,
-    replayOrigins:
-      env.NODE_ENV === "production" ? undefined : values.REPLAY_ALLOWED_ORIGINS,
+    apiBaseUrl,
+    dashboardOrigin,
+    production,
+    trustedProxies,
+    registration:
+      values.ALLOW_REGISTRATION === undefined
+        ? !production
+        : values.ALLOW_REGISTRATION === "true",
+    maxUsers: values.MAX_USERS,
+    endpointsPerUser: values.ENDPOINTS_PER_USER,
+    sessionHours: values.SESSION_HOURS,
+    retentionDays: values.RETENTION_DAYS,
+    endpointStorageBytes: values.ENDPOINT_STORAGE_MIB * 1024 * 1024,
+    databaseStorageBytes: values.DATABASE_STORAGE_MIB * 1024 * 1024,
+    ingestPerMinute: values.INGEST_PER_MINUTE,
+    replayToken: production ? undefined : values.REPLAY_TOKEN,
+    replayOrigins: production ? undefined : values.REPLAY_ALLOWED_ORIGINS,
     databasePath: values.DATABASE_PATH,
     maxBodyBytes: values.MAX_BODY_BYTES,
     maxEndpoints: values.MAX_ENDPOINTS,

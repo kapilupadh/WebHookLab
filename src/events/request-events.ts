@@ -8,12 +8,28 @@ const maxStreams = 64;
 export function createRequestEvents() {
   const streams = new Map<
     Response,
-    { endpointId: string; close: () => void }
+    {
+      endpointId: string;
+      sessionKey: string;
+      valid: () => boolean;
+      close: () => void;
+    }
   >();
 
   return {
-    subscribe(endpointId: string, response: Response) {
-      if (streams.size >= maxStreams) {
+    subscribe(
+      endpointId: string,
+      response: Response,
+      sessionKey: string,
+      active: (key: string) => boolean,
+    ) {
+      const valid = () => active(sessionKey);
+      if (
+        streams.size >= maxStreams ||
+        [...streams.values()].filter(
+          (stream) => stream.sessionKey === sessionKey,
+        ).length >= 4
+      ) {
         throw new HttpError(
           503,
           "stream_capacity",
@@ -43,7 +59,8 @@ export function createRequestEvents() {
         response.off("finish", cleanup);
       }
       const heartbeat = setInterval(
-        () => write(": heartbeat\n\n"),
+        () =>
+          valid() ? write(": heartbeat\n\n") : streams.get(response)?.close(),
         heartbeatMs,
       );
       heartbeat.unref();
@@ -51,6 +68,8 @@ export function createRequestEvents() {
       response.once("finish", cleanup);
       streams.set(response, {
         endpointId,
+        sessionKey,
+        valid,
         close: () => {
           cleanup();
           response.end();
@@ -61,14 +80,22 @@ export function createRequestEvents() {
     publish(notice: Notice) {
       const message = `event: request.received\ndata: ${JSON.stringify(notice)}\n\n`;
       for (const [response, stream] of streams) {
+        if (stream.endpointId !== notice.endpointId) continue;
+        if (!stream.valid()) {
+          stream.close();
+          continue;
+        }
         if (
-          stream.endpointId === notice.endpointId &&
           !response.destroyed &&
           !response.writableEnded &&
           !response.write(message)
         )
           response.destroy();
       }
+    },
+    revoke(key: string) {
+      for (const stream of streams.values())
+        if (stream.sessionKey === key) stream.close();
     },
     close() {
       for (const stream of streams.values()) stream.close();

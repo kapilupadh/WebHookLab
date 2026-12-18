@@ -1,6 +1,8 @@
 import { json, Router } from "express";
-import type { Request, RequestHandler } from "express";
+import type { Request, RequestHandler, Response } from "express";
 import { createHash, timingSafeEqual } from "node:crypto";
+import { requestSession } from "../auth/routes.ts";
+import { createLimiter } from "../security/limits.ts";
 import { z } from "zod";
 import type { Config } from "../config.ts";
 import type { Repository } from "../db/repository.ts";
@@ -53,6 +55,7 @@ export function debugRoutes(
   const expected = config.replayToken ? hash(config.replayToken) : null;
   const enabled = Boolean(expected && origins.size);
   let active = 0;
+  const replayLimit = createLimiter(10, 60_000);
   const jsonInput: RequestHandler = (req, res, next) => {
     if (!req.is("application/json"))
       throw new HttpError(415, "json_required", "Use application/json");
@@ -69,28 +72,29 @@ export function debugRoutes(
     }
     next();
   };
-  const endpoint = (req: Request) => {
+  const endpoint = (req: Request, res: Response) => {
     const id = validateId(req.params.id, "endpoint ID");
-    if (!repository.getEndpoint(id)) throw notFound();
+    if (!repository.getEndpoint(id, requestSession(res).userId))
+      throw notFound();
     return id;
   };
 
   router.get("/:id/response", (req, res) => {
-    res.json({ response: repository.response(endpoint(req)) });
+    res.json({ response: repository.response(endpoint(req, res)) });
   });
   router.put("/:id/response", trustedWrite, jsonInput, (req, res) => {
-    const id = endpoint(req);
+    const id = endpoint(req, res);
     const response = parseInput(responseConfig, req.body);
     repository.saveResponse(id, response);
     res.json({ response });
   });
   router.delete("/:id/response", trustedWrite, (req, res) => {
-    repository.resetResponse(endpoint(req));
+    repository.resetResponse(endpoint(req, res));
     res.json({ response: null });
   });
 
   router.get("/:id/export", (req, res) => {
-    const id = endpoint(req);
+    const id = endpoint(req, res);
     const { limit, offset, filters } = requestFilters(req.originalUrl);
     const rows = repository.listRequests(id, limit + 1, offset, filters);
     res.json({
@@ -101,7 +105,7 @@ export function debugRoutes(
   });
 
   router.get("/:id/requests/:requestId/replays", (req, res) => {
-    const id = endpoint(req);
+    const id = endpoint(req, res);
     const requestId = validateId(req.params.requestId, "request ID");
     res.json({ enabled, attempts: repository.listReplays(id, requestId) });
   });
@@ -127,7 +131,7 @@ export function debugRoutes(
     },
     jsonInput,
     async (req, res) => {
-      const id = endpoint(req);
+      const id = endpoint(req, res);
       const requestId = validateId(req.params.requestId, "request ID");
       const capture = repository.getRequest(id, requestId);
       if (!capture) throw notFound();
@@ -149,6 +153,7 @@ export function debugRoutes(
           "replay_busy",
           "Wait for a current replay to finish",
         );
+      replayLimit(requestSession(res).userId);
       active += 1;
       const attemptedAt = new Date().toISOString();
       try {

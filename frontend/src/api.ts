@@ -79,10 +79,30 @@ function page(offset: number, filters: Filters = {}, limit = 20) {
 }
 export const eventsUrl = (id: string) => `${base}${endpointPath(id)}/events`;
 
+const sessionSchema = z.object({
+  user: z.object({ id: z.string(), email: z.email(), createdAt: instant }),
+  csrfToken: z.string().regex(/^[a-f0-9]{64}$/),
+  expiresAt: z.number().int(),
+});
+export type Session = z.infer<typeof sessionSchema>;
+let csrf: string | undefined;
+export const authEvents = new EventTarget();
+export function setSessionToken(session?: Session) {
+  csrf = session?.csrfToken;
+}
+function jsonBody(value: unknown): RequestInit {
+  return {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(value),
+  };
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
     public readonly status?: number,
+    public readonly code?: string,
   ) {
     super(message);
   }
@@ -97,7 +117,11 @@ async function request<T>(
   try {
     response = await fetch(base + path, {
       ...options,
-      headers: { Accept: "application/json", ...options.headers },
+      headers: {
+        Accept: "application/json",
+        ...(csrf && path !== "/auth/me" && { "X-CSRF-Token": csrf }),
+        ...options.headers,
+      },
       credentials: "same-origin",
     });
   } catch (error) {
@@ -109,13 +133,19 @@ async function request<T>(
   const payload: unknown = await response.json().catch(() => undefined);
   if (!response.ok) {
     const error = z
-      .object({ error: z.object({ message: z.string() }) })
+      .object({
+        error: z.object({ message: z.string(), code: z.string().optional() }),
+      })
       .safeParse(payload);
+    const code = error.success ? error.data.error.code : undefined;
+    if (path !== "/auth/me" && code === "authentication_required")
+      authEvents.dispatchEvent(new Event("expired"));
     throw new ApiError(
       error.success
         ? error.data.error.message
         : `API request failed (HTTP ${response.status}).`,
       response.status,
+      code,
     );
   }
   const result = schema.safeParse(payload);
@@ -125,6 +155,23 @@ async function request<T>(
 }
 
 export const api = {
+  me: (signal?: AbortSignal) => request("/auth/me", sessionSchema, { signal }),
+  signIn: (email: string, password: string) =>
+    request("/auth/login", sessionSchema, jsonBody({ email, password })),
+  register: (email: string, password: string) =>
+    request("/auth/register", sessionSchema, jsonBody({ email, password })),
+  logout: () =>
+    request("/auth/logout", z.object({ ok: z.literal(true) }), {
+      method: "POST",
+    }),
+  changePassword: (currentPassword: string, password: string) =>
+    request(
+      "/auth/password",
+      sessionSchema,
+      jsonBody({ currentPassword, password }),
+    ),
+  rotate: (id: string) =>
+    request(endpointPath(id) + "/rotate", endpoint, { method: "POST" }),
   activity: (signal?: AbortSignal) =>
     request("/activity", activity, { signal }),
   create: () => request("/endpoints", endpoint, { method: "POST" }),

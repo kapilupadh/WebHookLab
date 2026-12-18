@@ -1,3 +1,5 @@
+import { requestSession } from "../auth/routes.ts";
+import type { AuthStore } from "../auth/store.ts";
 import { requestFilters } from "../debug/contracts.ts";
 import { createHash } from "node:crypto";
 import { Router } from "express";
@@ -10,11 +12,16 @@ export function endpointRoutes(
   repository: Repository,
   config: Config,
   events: RequestEvents,
+  sessions: AuthStore,
 ) {
   const router = Router();
-  const metadata = (endpoint: { id: string; createdAt: string }) => ({
+  const metadata = (endpoint: {
+    id: string;
+    createdAt: string;
+    receiverId: string;
+  }) => ({
     ...endpoint,
-    receiverUrl: `${config.apiBaseUrl}/w/${endpoint.id}`,
+    receiverUrl: `${config.apiBaseUrl}/w/${endpoint.receiverId}`,
   });
 
   router.post("/", (req, res) => {
@@ -30,7 +37,7 @@ export function endpointRoutes(
         "Endpoint creation requires a same-origin browser request",
       );
     }
-    const endpoint = repository.createEndpoint();
+    const endpoint = repository.createEndpoint(requestSession(res).userId);
     if (!endpoint)
       throw new HttpError(
         409,
@@ -45,7 +52,11 @@ export function endpointRoutes(
 
   router.get("/", (req, res) => {
     const { limit, offset } = pagination(req.originalUrl);
-    const rows = repository.listEndpoints(limit + 1, offset);
+    const rows = repository.listEndpoints(
+      requestSession(res).userId,
+      limit + 1,
+      offset,
+    );
     res.json({
       endpoints: rows.slice(0, limit).map(metadata),
       nextOffset: rows.length > limit ? offset + limit : null,
@@ -55,9 +66,19 @@ export function endpointRoutes(
   router.get("/:id", (req, res) => {
     const endpoint = repository.getEndpoint(
       validateId(req.params.id, "endpoint ID"),
+      requestSession(res).userId,
     );
     if (!endpoint) throw notFound();
     res.json(metadata(endpoint));
+  });
+
+  router.post("/:id/rotate", (req, res) => {
+    const item = repository.rotateReceiver(
+      validateId(req.params.id, "endpoint ID"),
+      requestSession(res).userId,
+    );
+    if (!item) throw notFound();
+    res.json(metadata(item));
   });
 
   router.head("/:id/events", (_req, res) => {
@@ -65,14 +86,16 @@ export function endpointRoutes(
   });
   router.get("/:id/events", (req, res) => {
     const id = validateId(req.params.id, "endpoint ID");
-    if (!repository.getEndpoint(id)) throw notFound();
-    events.subscribe(id, res);
+    if (!repository.getEndpoint(id, requestSession(res).userId))
+      throw notFound();
+    events.subscribe(id, res, requestSession(res).key, sessions.active);
   });
 
   router.get("/:id/requests", (req, res) => {
     const id = validateId(req.params.id, "endpoint ID");
     const { limit, offset, filters } = requestFilters(req.originalUrl);
-    if (!repository.getEndpoint(id)) throw notFound();
+    if (!repository.getEndpoint(id, requestSession(res).userId))
+      throw notFound();
     const rows = repository.listRequests(id, limit + 1, offset, filters);
     res.json({
       requests: rows.slice(0, limit),

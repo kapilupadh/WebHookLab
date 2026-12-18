@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { SessionGate } from "./account";
 import { App } from "./app";
 import "./styles.css";
 
@@ -15,7 +16,9 @@ createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <App />
+        <SessionGate>
+          <App />
+        </SessionGate>
       </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>,

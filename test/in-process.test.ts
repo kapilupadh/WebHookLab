@@ -7,40 +7,24 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.ts";
 import { readConfig } from "../src/config.ts";
 
-// Exercise Node's HTTP parser and the Express app through an in-memory transport.
-function exchange(server: Server, headers: string, body = Buffer.alloc(0)) {
-  return new Promise<{ status: number; body: string }>((resolve, reject) => {
-    const output: Buffer[] = [];
-    const transport = new Duplex({
-      read() {},
-      write(chunk: Buffer, _encoding, done) {
-        output.push(chunk);
-        done();
-      },
-      final(done) {
-        const response = Buffer.concat(output).toString("utf8");
-        const status = /^HTTP\/1\.1 (\d{3})/.exec(response);
-        if (!status) reject(new Error("Missing HTTP response"));
-        else
-          resolve({
-            status: Number(status[1]),
-            body: response.slice(response.indexOf("\r\n\r\n") + 4),
-          });
-        done();
-      },
-    });
-    transport.on("error", reject);
-    Object.assign(transport, { remoteAddress: "127.0.0.1" });
-    server.emit("connection", transport);
-    transport.push(
-      Buffer.concat([
-        Buffer.from(
-          headers + "\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        ),
-        body,
-      ]),
-    );
-  });
+import { exchangeWire, fixtureLogin, fixtureOrigin } from "./wire.ts";
+const sessions = new WeakMap<Server, ReturnType<typeof fixtureLogin>>();
+function fixture(server: Server) {
+  let session = sessions.get(server);
+  if (!session) {
+    session = fixtureLogin(server, "regression@example.com");
+    sessions.set(server, session);
+  }
+  return session;
+}
+async function exchange(server: Server, head: string, body = Buffer.alloc(0)) {
+  if (/^[A-Z]+ \/api\/(?:endpoints|activity)/.test(head)) {
+    const { cookie, csrfToken } = await fixture(server);
+    head += `\r\nCookie: ${cookie}\r\nX-CSRF-Token: ${csrfToken}`;
+    if (!/\r\nOrigin:/i.test(head)) head += `\r\nOrigin: ${fixtureOrigin}`;
+  }
+  const { status, body: response } = await exchangeWire(server, head, body);
+  return { status, body: response };
 }
 
 describe("in-process HTTP and database", () => {
@@ -220,9 +204,10 @@ it("streams committed request IDs only to the selected endpoint and closes strea
     expect(missing.status).toBe(404);
     Object.assign(stream, { remoteAddress: "127.0.0.1" });
     server.emit("connection", stream);
+    const streamSession = await fixture(server);
     stream.push(
       Buffer.from(
-        `GET /api/endpoints/${id}/events HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`,
+        `GET /api/endpoints/${id}/events HTTP/1.1\r\nHost: localhost\r\nCookie: ${streamSession.cookie}\r\nConnection: close\r\n\r\n`,
       ),
     );
     await opened;
@@ -328,6 +313,27 @@ it("combines endpoint-scoped filters and exports the same newest-first results",
       (await exchange(server, `GET ${path}/export?${filtered} HTTP/1.1`)).body,
     );
     expect(exported).toEqual({ endpointId: id, ...page });
+    const foreignExport = await exchange(
+      server,
+      `GET /api/endpoints/${other}/export?method=POST HTTP/1.1`,
+    );
+    const foreignRequests = JSON.parse(foreignExport.body).requests;
+    expect(foreignRequests).toHaveLength(1);
+    expect(foreignRequests[0]).toMatchObject({ endpointId: other });
+    expect(foreignRequests[0]).not.toHaveProperty("bodyBase64");
+    expect(foreignRequests[0]).not.toHaveProperty("rawHeaders");
+    expect(
+      (await exchange(server, `GET ${path}/export?limit=101 HTTP/1.1`)).status,
+    ).toBe(400);
+    expect(
+      (
+        await exchange(
+          server,
+          `GET /api/endpoints/${"0".repeat(48)}/export HTTP/1.1`,
+        )
+      ).status,
+    ).toBe(404);
+
     expect(
       (
         await exchange(
@@ -548,6 +554,21 @@ it("migrates a populated version 1 SQLite database without altering IDs or bytes
     const app = createApp(readConfig({ DATABASE_PATH: path }));
     try {
       const server = createServer(app.app);
+      const denied = await exchange(
+        server,
+        `GET /api/endpoints/${id}/requests/${requestId} HTTP/1.1`,
+      );
+      expect(denied.status).toBe(404);
+      const listed = await exchange(server, "GET /api/endpoints HTTP/1.1");
+      expect(JSON.parse(listed.body).endpoints).toEqual([]);
+      const { execFileSync } = await import("node:child_process");
+      execFileSync(
+        process.execPath,
+        ["src/db/admin.ts", "claim", "regression@example.com", id],
+        {
+          env: { ...process.env, DATABASE_PATH: path, NODE_ENV: "test" },
+        },
+      );
       const result = await exchange(
         server,
         `GET /api/endpoints/${id}/requests/${requestId} HTTP/1.1`,

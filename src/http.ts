@@ -2,12 +2,13 @@ import type { ErrorRequestHandler, RequestHandler } from "express";
 import { z } from "zod";
 
 export class HttpError extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly code: string,
-    message: string,
-  ) {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
     super(message);
+    this.status = status;
+    this.code = code;
   }
 }
 
@@ -130,6 +131,13 @@ export const handleError: ErrorRequestHandler = (
       "invalid_body",
       "Request body size does not match Content-Length",
     );
+  } else if (
+    typeof error === "object" &&
+    error !== null &&
+    "errcode" in error &&
+    error.errcode === 13
+  ) {
+    failure = new HttpError(507, "storage_full", "Storage limit reached");
   } else {
     console.error("WebhookLab could not complete a request.");
     failure = new HttpError(500, "internal_error", "Internal server error");

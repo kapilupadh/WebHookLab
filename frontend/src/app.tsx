@@ -13,6 +13,7 @@ import {
   Plus,
   Radio,
   Webhook,
+  UserCircle,
   X,
 } from "lucide-react";
 import {
@@ -26,9 +27,10 @@ import {
 } from "react-router-dom";
 import heroImage from "./assets/workspace-landscape.jpg";
 import { ThemeSwitcher } from "./theme";
+import { AccountSettings } from "./account";
 import { api, ApiError, endpointKey, historyKey, isId } from "./api";
 import type { Filters } from "./api";
-import { HistoryFilters, ResponseSettings } from "./debug-controls";
+import { Dialog, HistoryFilters, ResponseSettings } from "./debug-controls";
 import { Inspector } from "./inspector";
 import { useLiveRequests } from "./use-live";
 import {
@@ -413,12 +415,22 @@ function EndpointHistory({
 
 function EndpointPage() {
   const [settings, setSettings] = useState(false);
+  const [rotation, setRotation] = useState(false);
+  const client = useQueryClient();
   const { id, requestId } = useParams();
   const valid = isId(id);
   const endpoint = useQuery({
     queryKey: endpointKey(id ?? ""),
     queryFn: ({ signal }) => api.endpoint(id ?? "", signal),
     enabled: valid,
+  });
+  const rotate = useMutation({
+    mutationFn: () => api.rotate(id ?? ""),
+    onSuccess: (item) => {
+      client.setQueryData(endpointKey(item.id), item);
+      void client.invalidateQueries({ queryKey: ["endpoints"] });
+      setRotation(false);
+    },
   });
   return (
     <>
@@ -467,6 +479,38 @@ function EndpointPage() {
               Configure response
             </button>
           </div>
+          <button
+            className="button secondary small endpoint-tools"
+            onClick={() => {
+              rotate.reset();
+              setRotation(true);
+            }}
+          >
+            Rotate receiver URL
+          </button>
+          {rotation && (
+            <Dialog
+              title="Rotate receiver URL"
+              close={() => setRotation(false)}
+            >
+              <p>
+                The old URL stops accepting webhooks immediately. Existing
+                request history and response settings stay on this endpoint.
+              </p>
+              <button
+                className="button primary"
+                disabled={rotate.isPending}
+                onClick={() => rotate.mutate()}
+              >
+                Confirm rotation
+              </button>
+              {rotate.error && (
+                <p role="alert" className="notice">
+                  {rotate.error.message}
+                </p>
+              )}
+            </Dialog>
+          )}
           {settings && (
             <ResponseSettings
               endpointId={id}
@@ -485,6 +529,7 @@ export function App() {
   const [openPath, setOpenPath] = useState<string | null>(null);
   const menuOpen = openPath === location.key;
   const isDashboard = location.pathname === "/";
+  const isAccount = location.pathname === "/account";
   return (
     <div className="shell">
       <a href="#main" className="skip-link">
@@ -529,6 +574,9 @@ export function App() {
             <NavLink to="/endpoints" onClick={() => setOpenPath(null)}>
               <Link2 size={16} aria-hidden /> Endpoints
             </NavLink>
+            <NavLink to="/account" onClick={() => setOpenPath(null)}>
+              <UserCircle size={16} aria-hidden /> Account
+            </NavLink>
           </nav>
           <div className="sidebar-bottom">
             <ThemeSwitcher />
@@ -543,16 +591,17 @@ export function App() {
             ) : (
               <Link2 size={14} aria-hidden />
             )}
-            {isDashboard ? "Dashboard" : "Endpoints"}
+            {isDashboard ? "Dashboard" : isAccount ? "Account" : "Endpoints"}
           </span>
           <span className="workspace-tag">
-            <span aria-hidden /> Local workspace
+            <span aria-hidden /> Private workspace
           </span>
         </header>
         <main id="main" tabIndex={-1} className="content">
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/endpoints" element={<Endpoints />} />
+            <Route path="/account" element={<AccountSettings />} />
             <Route
               path="/endpoints/:id/requests/:requestId?"
               element={<EndpointPage />}

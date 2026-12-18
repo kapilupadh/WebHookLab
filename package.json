@@ -18,7 +18,9 @@
     "dev:frontend": "npm --prefix frontend run dev",
     "build:frontend": "npm --prefix frontend run build",
     "test:frontend": "npm --prefix frontend test",
-    "typecheck:frontend": "npm --prefix frontend run typecheck"
+    "typecheck:frontend": "npm --prefix frontend run typecheck",
+    "db:migrate": "node --env-file-if-exists=.env src/db/admin.ts migrate",
+    "db:claim": "node --env-file-if-exists=.env src/db/admin.ts claim"
   },
   "dependencies": {
     "express": "^5.2.1",
