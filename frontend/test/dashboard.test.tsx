@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -85,6 +86,11 @@ function mount(path = "/") {
 }
 
 beforeEach(() => {
+  const themeStorage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => themeStorage.get(key) ?? null,
+    setItem: (key: string, value: string) => themeStorage.set(key, value),
+  });
   history = [row];
   MockEventSource.instances = [];
   vi.stubGlobal("EventSource", MockEventSource);
@@ -106,11 +112,64 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  delete document.documentElement.dataset.theme;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("dashboard", () => {
+  it("defaults to light, saves the selected theme, and tracks the system theme", async () => {
+    const preference = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn(() => preference),
+    );
+    const initial = mount();
+    await screen.findByRole("heading", { name: "Webhook Workspace" });
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    fireEvent.click(screen.getByRole("button", { name: "Dark" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    initial.unmount();
+
+    mount();
+    expect(
+      screen.getByRole("button", { name: "Dark" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "System" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    act(() => {
+      preference.matches = false;
+      preference.dispatchEvent(new Event("change"));
+    });
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(window.localStorage.getItem("webhooklab-theme")).toBe("system");
+  });
+
+  it("opens the compact navigation, follows a link and closes the menu", async () => {
+    mount();
+    const open = screen.getByRole("button", { name: "Open navigation" });
+    expect(open.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(open);
+    expect(
+      screen
+        .getByRole("button", { name: "Close navigation" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    const navigation = screen.getByRole("navigation", {
+      name: "Main navigation",
+    });
+    fireEvent.click(
+      within(navigation).getByRole("link", { name: "Endpoints" }),
+    );
+    await screen.findByRole("heading", { name: "Endpoints" });
+    expect(
+      screen
+        .getByRole("button", { name: "Open navigation" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+  });
+
   it("creates an endpoint and opens its details", async () => {
     mount();
     fireEvent.click(screen.getByRole("button", { name: "Create endpoint" }));
@@ -153,11 +212,20 @@ describe("dashboard", () => {
     await screen.findByText("The API returned an unexpected response.");
   });
 
-  it("selects requests and displays text, headers, duplicate queries, and raw bytes safely", async () => {
+  it("focuses the compact inspector and displays text, headers, duplicate queries, and raw bytes safely", async () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({ matches: query === "(max-width: 870px)" })),
+    );
     const view = mount(`/endpoints/${endpointId}`);
     fireEvent.click(
       await screen.findByRole("link", { name: /captured-event/ }),
     );
+    await screen.findByText("Request ID");
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { name: "Request inspector" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Body" }));
     await screen.findByText(payload);
     expect(view.container.querySelector("img")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Headers" }));

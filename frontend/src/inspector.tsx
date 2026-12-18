@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Download, FileCode2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "./api";
 import type { RequestDetails } from "./api";
@@ -119,11 +119,11 @@ function Body({ request, raw }: { request: RequestDetails; raw: boolean }) {
   );
 }
 
-const tabs = ["Body", "Headers", "Query", "Raw"] as const;
+const tabs = ["Overview", "Headers", "Query", "Body", "Raw"] as const;
 type Tab = (typeof tabs)[number];
 
 function Details({ request }: { request: RequestDetails }) {
-  const [tab, setTab] = useState<Tab>("Body");
+  const [tab, setTab] = useState<Tab>("Overview");
   return (
     <>
       <div className="inspector-meta">
@@ -131,14 +131,6 @@ function Details({ request }: { request: RequestDetails }) {
           <Method value={request.method} />
           <code>{request.path}</code>
         </div>
-        <p className="muted">
-          {timestamp(request.receivedAt)} ·{" "}
-          {request.contentType || "No content type"} ·{" "}
-          {formatBytes(request.bodyBytes)}
-        </p>
-        <p className="request-id muted">
-          Request ID <code>{request.id}</code>
-        </p>
       </div>
       <div className="tabs" role="group" aria-label="Request detail views">
         {tabs.map((item) => (
@@ -153,6 +145,17 @@ function Details({ request }: { request: RequestDetails }) {
         ))}
       </div>
       <div className="inspector-content">
+        {tab === "Overview" && (
+          <Fields
+            empty="No request metadata."
+            rows={[
+              ["Received", timestamp(request.receivedAt)],
+              ["Content type", request.contentType || "Not supplied"],
+              ["Body size", formatBytes(request.bodyBytes)],
+              ["Request ID", request.id],
+            ]}
+          />
+        )}
         {(tab === "Body" || tab === "Raw") && (
           <Body request={request} raw={tab === "Raw"} />
         )}
@@ -195,6 +198,13 @@ export function Inspector({
   endpointId: string;
   requestId?: string;
 }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (requestId && window.matchMedia?.("(max-width: 870px)").matches) {
+      heading.current?.focus();
+    }
+  }, [requestId]);
+
   const detail = useQuery({
     queryKey: ["request", endpointId, requestId],
     queryFn: ({ signal }) => api.details(endpointId, requestId ?? "", signal),
@@ -203,7 +213,7 @@ export function Inspector({
   return (
     <section className="panel inspector" aria-labelledby="inspector-title">
       <div className="panel-heading">
-        <h2 id="inspector-title">
+        <h2 id="inspector-title" ref={heading} tabIndex={-1}>
           <FileCode2 size={17} /> Request inspector
         </h2>
       </div>

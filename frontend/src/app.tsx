@@ -8,10 +8,12 @@ import {
   CircleDot,
   Clock3,
   LayoutDashboard,
+  Menu,
   Link2,
   Plus,
   Radio,
   Webhook,
+  X,
 } from "lucide-react";
 import {
   Link,
@@ -19,8 +21,11 @@ import {
   Route,
   Routes,
   useNavigate,
+  useLocation,
   useParams,
 } from "react-router-dom";
+import heroImage from "./assets/workspace-landscape.jpg";
+import { ThemeSwitcher } from "./theme";
 import { api, ApiError, endpointKey, historyKey, isId } from "./api";
 import { Inspector } from "./inspector";
 import { useLiveRequests } from "./use-live";
@@ -65,6 +70,7 @@ function CreateEndpoint() {
 }
 
 function Dashboard() {
+  const [imageFailed, setImageFailed] = useState(false);
   const query = useQuery({
     queryKey: ["activity"],
     queryFn: ({ signal }) => api.activity(signal),
@@ -76,13 +82,23 @@ function Dashboard() {
     methods.set(row.method, (methods.get(row.method) ?? 0) + 1);
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <h1>Dashboard</h1>
-          <p>Monitor your endpoints and inspect incoming webhook requests.</p>
+      <section className="dashboard-hero" aria-labelledby="workspace-title">
+        <div className="hero-copy">
+          <h1 id="workspace-title">Webhook Workspace</h1>
+          <p>
+            Create a receiver URL, then see exactly what your webhooks send.
+          </p>
+          <CreateEndpoint />
         </div>
-        <CreateEndpoint />
-      </div>
+        {!imageFailed && (
+          <img
+            className="hero-image"
+            src={heroImage}
+            alt=""
+            onError={() => setImageFailed(true)}
+          />
+        )}
+      </section>
       {query.isPending ? (
         <State title="Loading dashboard" kind="loading" />
       ) : query.error && !query.data ? (
@@ -96,7 +112,7 @@ function Dashboard() {
           )}
           <section className="stats" aria-label="Workspace activity">
             <div className="panel stat">
-              <span className="tile-icon blue">
+              <span className="tile-icon">
                 <Link2 size={19} />
               </span>
               <div>
@@ -105,7 +121,7 @@ function Dashboard() {
               </div>
             </div>
             <div className="panel stat">
-              <span className="tile-icon green">
+              <span className="tile-icon">
                 <Activity size={19} />
               </span>
               <div>
@@ -117,7 +133,7 @@ function Dashboard() {
               </div>
             </div>
             <div className="panel stat">
-              <span className="tile-icon violet">
+              <span className="tile-icon">
                 <Clock3 size={19} />
               </span>
               <div>
@@ -261,7 +277,7 @@ function Endpoints() {
                       to={`/endpoints/${endpoint.id}`}
                       className="endpoint-row"
                     >
-                      <span className="tile-icon blue">
+                      <span className="tile-icon">
                         <Link2 size={17} />
                       </span>
                       <span className="endpoint-address">
@@ -405,7 +421,7 @@ function EndpointPage() {
       ) : (
         <>
           <section className="panel receiver" aria-labelledby="receiver-title">
-            <div className="tile-icon blue">
+            <div className="tile-icon">
               <Link2 size={20} />
             </div>
             <div>
@@ -422,34 +438,72 @@ function EndpointPage() {
 }
 
 export function App() {
+  const location = useLocation();
+  const [openPath, setOpenPath] = useState<string | null>(null);
+  const menuOpen = openPath === location.key;
+  const isDashboard = location.pathname === "/";
   return (
     <div className="shell">
       <a href="#main" className="skip-link">
         Skip to content
       </a>
       <aside className="sidebar">
-        <Link className="brand" to="/" aria-label="WebhookLab home">
-          <span className="brand-icon">
-            <Webhook size={22} />
-          </span>
-          WebhookLab
-        </Link>
-        <nav aria-label="Main navigation">
-          <NavLink to="/" end>
-            <LayoutDashboard size={17} /> Dashboard
-          </NavLink>
-          <NavLink to="/endpoints">
-            <Link2 size={17} /> Endpoints
-          </NavLink>
-        </nav>
+        <div className="sidebar-top">
+          <Link
+            className="brand"
+            to="/"
+            aria-label="WebhookLab home"
+            onClick={() => setOpenPath(null)}
+          >
+            <span className="brand-icon">
+              <Webhook size={21} aria-hidden />
+            </span>
+            WebhookLab
+          </Link>
+          <button
+            type="button"
+            className="mobile-toggle button secondary"
+            aria-expanded={menuOpen}
+            aria-controls="sidebar-controls"
+            aria-label={menuOpen ? "Close navigation" : "Open navigation"}
+            onClick={() => setOpenPath(menuOpen ? null : location.key)}
+          >
+            {menuOpen ? (
+              <X size={18} aria-hidden />
+            ) : (
+              <Menu size={18} aria-hidden />
+            )}
+          </button>
+        </div>
+        <div
+          id="sidebar-controls"
+          className={menuOpen ? "sidebar-controls is-open" : "sidebar-controls"}
+        >
+          <nav aria-label="Main navigation">
+            <NavLink to="/" end onClick={() => setOpenPath(null)}>
+              <LayoutDashboard size={16} aria-hidden /> Dashboard
+            </NavLink>
+            <NavLink to="/endpoints" onClick={() => setOpenPath(null)}>
+              <Link2 size={16} aria-hidden /> Endpoints
+            </NavLink>
+          </nav>
+          <div className="sidebar-bottom">
+            <ThemeSwitcher />
+          </div>
+        </div>
       </aside>
       <div className="workspace">
         <header className="topbar">
-          <span>
-            <Webhook size={15} aria-hidden /> Webhook workspace
+          <span className="section-label">
+            {isDashboard ? (
+              <LayoutDashboard size={14} aria-hidden />
+            ) : (
+              <Link2 size={14} aria-hidden />
+            )}
+            {isDashboard ? "Dashboard" : "Endpoints"}
           </span>
           <span className="workspace-tag">
-            <span /> Local workspace
+            <span aria-hidden /> Local workspace
           </span>
         </header>
         <main id="main" tabIndex={-1} className="content">

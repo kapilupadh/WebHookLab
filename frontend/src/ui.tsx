@@ -96,15 +96,7 @@ export function CopyButton({ value }: { value: string }) {
 }
 
 export function Method({ value }: { value: string }) {
-  const tone =
-    value === "GET" || value === "HEAD"
-      ? "get"
-      : value === "POST"
-        ? "post"
-        : value === "DELETE"
-          ? "delete"
-          : "other";
-  return <span className={`method method-${tone}`}>{value}</span>;
+  return <span className="method">{value}</span>;
 }
 
 export function RequestList({
