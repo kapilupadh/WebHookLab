@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+.npm-cache/
+.env
+.env.*
+!.env.example
+data/
+*.sqlite*
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite3*
+*.tsbuildinfo
+.smoke-*/
+.test-*/
