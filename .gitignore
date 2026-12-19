@@ -17,3 +17,12 @@ data/
 .test-*/
 deploy/local-tls/
 deploy/compose.env
+
+# Local HTTPS certificates
+deploy/certs/
+
+# Local QA environment configuration
+deploy/compose.qa.env
+
+# Local QA environment configuration
+deploy/compose.qa.env

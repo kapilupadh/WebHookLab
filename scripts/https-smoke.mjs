@@ -148,6 +148,47 @@ try {
   const data = await detail.json();
   assert.equal(data.bodyBase64, Buffer.from(bytes).toString("base64"));
   assert.ok(data.rawHeaders.includes("smoke-example"));
+
+  // Verify JSON webhook capture through the live HTTPS proxy.
+  const json = '{ "value": "π", "value": 3 }\n';
+  const rawQuery = "x=a%2Bb&x=two+words&__proto__=ok&flag";
+
+  const jsonDelivered = await send(
+    new URL(receiverUrl).pathname + "?" + rawQuery,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Event": "json-smoke",
+      },
+      body: json,
+    },
+  );
+
+  assert.equal(jsonDelivered.status, custom.status);
+
+  const jsonHistory = await send(endpoint + "/requests", {
+    headers: alice,
+  });
+  assert.equal(jsonHistory.status, 200);
+
+  const jsonRequest = (await jsonHistory.json()).requests.find(
+    (item) => item.rawQuery === rawQuery,
+  );
+  assert.ok(jsonRequest, "JSON webhook missing from history");
+
+  const jsonDetail = await send(endpoint + "/requests/" + jsonRequest.id, {
+    headers: alice,
+  });
+  assert.equal(jsonDetail.status, 200);
+
+  const capturedJson = await jsonDetail.json();
+
+  assert.equal(capturedJson.method, "POST");
+  assert.equal(capturedJson.rawQuery, rawQuery);
+  assert.equal(capturedJson.contentType, "application/json");
+  assert.equal(capturedJson.bodyText, json);
+  assert.equal(capturedJson.bodyBase64, Buffer.from(json).toString("base64"));
   const replay = await send(endpoint + "/requests/" + requestId + "/replays", {
     headers: alice,
   });

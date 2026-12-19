@@ -42,7 +42,7 @@ Both backend entry points load `.env` if present. Exported environment variables
 | `DASHBOARD_ORIGIN`      | Unset in code, `http://127.0.0.1:5173` in the example | Additional trusted browser origin for endpoint creation. Must match the origin in the address bar.          |
 | `DATABASE_PATH`         | `./data/webhooklab.sqlite`                            | SQLite file path. Use `:memory:` only for disposable sessions.                                              |
 | `MAX_BODY_BYTES`        | `1048576`                                             | Maximum receiver body size in bytes, up to 10 MiB.                                                          |
-| `MAX_ENDPOINTS`         | `100`                                                 | Maximum endpoints per database, up to 1000.                                                                 |
+| `MAX_ENDPOINTS`         | `32`                                                  | Maximum endpoints per database, up to 1000. The default accommodates 8 users with 4 endpoints each.         |
 | `REQUESTS_PER_ENDPOINT` | `100`                                                 | Maximum retained requests per endpoint, up to 1000.                                                         |
 
 ### Frontend settings
