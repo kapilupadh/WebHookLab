@@ -952,28 +952,8 @@ meter::-moz-meter-bar {
   }
 }
 
-.account-entry {
-  max-width: 440px;
-  margin: 7vh auto;
-  padding: 16px;
-  display: grid;
-  gap: 12px;
-}
-.account-brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 700;
-}
-.account-entry .panel {
-  padding: 20px;
-}
-.account-entry .debug-form,
 .account-settings .debug-form {
   margin: 14px 0;
-}
-.account-entry .theme-switcher {
-  max-width: 210px;
 }
 .account-settings {
   max-width: 540px;

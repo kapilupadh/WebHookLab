@@ -142,6 +142,7 @@ export const handleError: ErrorRequestHandler = (
     console.error("WebhookLab could not complete a request.");
     failure = new HttpError(500, "internal_error", "Internal server error");
   }
+  if (failure.code === "receiver_busy") res.set("Retry-After", "1");
   if (!req.readableEnded) {
     res.set("Connection", "close");
     req.resume();

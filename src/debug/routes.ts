@@ -49,6 +49,7 @@ export function debugRoutes(
   repository: Repository,
   config: Config,
   replay = createReplay(),
+  observeReplay: (failed: boolean) => void = () => {},
 ) {
   const router = Router();
   const origins = allowedReplayOrigins(config.replayOrigins ?? "");
@@ -158,6 +159,11 @@ export function debugRoutes(
       const attemptedAt = new Date().toISOString();
       try {
         const result = await replay(url, capture.method, headers, capture.body);
+        observeReplay(
+          result.error !== null ||
+            result.status === null ||
+            result.status >= 400,
+        );
         const attempt = repository.addReplay(
           id,
           requestId,

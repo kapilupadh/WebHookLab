@@ -128,15 +128,19 @@ describe("dashboard", () => {
     await screen.findByRole("heading", { name: "Webhook Workspace" });
     expect(document.documentElement.dataset.theme).toBe("light");
 
-    fireEvent.click(screen.getByRole("button", { name: "Dark" }));
+    fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Dark" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
     initial.unmount();
 
     mount();
+    fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
     expect(
-      screen.getByRole("button", { name: "Dark" }).getAttribute("aria-pressed"),
+      screen
+        .getByRole("menuitemradio", { name: "Dark" })
+        .getAttribute("aria-checked"),
     ).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "System" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "System" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
     act(() => {
       preference.matches = false;
@@ -201,13 +205,21 @@ describe("dashboard", () => {
     expect(screen.getByText("Loading endpoint")).toBeTruthy();
     await screen.findByText("Waiting for webhooks");
     view.unmount();
-    fetchMock.mockResolvedValueOnce(
-      json({ error: { message: "Missing route" } }, 404),
+    const normal = fetchMock.getMockImplementation();
+    if (!normal) throw new Error("Missing fixture API");
+    fetchMock.mockImplementation((path, options) =>
+      path === endpointPath
+        ? Promise.resolve(json({ error: { message: "Missing route" } }, 404))
+        : normal(path, options),
     );
     const missing = mount(`/endpoints/${endpointId}`);
     await screen.findByText("Endpoint not found");
     missing.unmount();
-    fetchMock.mockResolvedValueOnce(json({ invalid: true }));
+    fetchMock.mockImplementation((path, options) =>
+      path === "/api/activity"
+        ? Promise.resolve(json({ invalid: true }))
+        : normal(path, options),
+    );
     mount();
     await screen.findByText("The API returned an unexpected response.");
   });
@@ -225,14 +237,14 @@ describe("dashboard", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("heading", { name: "Request inspector" }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Body" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
     await screen.findByText(payload);
     expect(view.container.querySelector("img")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Headers" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Headers" }));
     expect(screen.getByText("X-Test")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Query" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Query" }));
     expect(screen.getAllByText("tag")).toHaveLength(2);
-    fireEvent.click(screen.getByRole("button", { name: "Raw" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Raw" }));
     expect(screen.getByText(details.bodyBase64)).toBeTruthy();
   });
 
@@ -431,4 +443,42 @@ it("previews, saves, and resets endpoint response settings", async () => {
       (within(dialog).getByLabelText("Status") as HTMLInputElement).value,
     ).toBe("204"),
   );
+});
+
+it("filters the loaded endpoint page without making an unsupported API request", async () => {
+  mount("/endpoints");
+  const table = await screen.findByRole("table");
+  expect(within(table).getByText(endpoint.receiverUrl)).toBeTruthy();
+  const search = screen.getByRole("searchbox", {
+    name: "Search endpoints on this page",
+  });
+  fireEvent.change(search, { target: { value: "not-on-this-page" } });
+  expect(screen.getByText("No matching endpoints on this page")).toBeTruthy();
+  expect(
+    fetchMock.mock.calls.some(([path]) => path.includes("not-on-this-page")),
+  ).toBe(false);
+  fireEvent.change(search, { target: { value: endpointId.slice(0, 5) } });
+  expect(await screen.findByRole("table")).toBeTruthy();
+});
+
+it("navigates inspector tabs by keyboard and copies the displayed payload preview", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  mount(`/endpoints/${endpointId}/requests/${requestId}`);
+  const overview = await screen.findByRole("tab", { name: "Overview" });
+  fireEvent.keyDown(overview, { key: "ArrowRight" });
+  const headers = screen.getByRole("tab", { name: "Headers" });
+  expect(headers.getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(headers);
+  fireEvent.keyDown(headers, { key: "End" });
+  expect(
+    screen.getByRole("tab", { name: "Raw" }).getAttribute("aria-selected"),
+  ).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Wrap lines" }));
+  expect(
+    screen.getByLabelText("Payload preview").classList.contains("no-wrap"),
+  ).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Copy preview" }));
+  await screen.findByText("Preview copied.");
+  expect(writeText).toHaveBeenCalledWith(details.bodyBase64);
 });

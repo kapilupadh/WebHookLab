@@ -17,6 +17,17 @@ export function Dialog({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const heading = useId();
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [closing, setClosing] = useState(false);
+  function dismiss() {
+    if (closing) return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+      close();
+      return;
+    }
+    setClosing(true);
+    timer.current = setTimeout(close, 145);
+  }
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
@@ -24,6 +35,7 @@ export function Dialog({
     if (typeof dialog.showModal === "function") dialog.showModal();
     else dialog.setAttribute("open", "");
     return () => {
+      clearTimeout(timer.current);
       if (typeof dialog.close === "function") dialog.close();
       if (previous instanceof HTMLElement) previous.focus();
     };
@@ -31,11 +43,12 @@ export function Dialog({
   return (
     <dialog
       className="debug-dialog"
+      data-closing={closing}
       ref={ref}
       aria-labelledby={heading}
       onCancel={(event) => {
         event.preventDefault();
-        close();
+        dismiss();
       }}
     >
       <div className="panel-heading">
@@ -43,7 +56,7 @@ export function Dialog({
         <button
           type="button"
           className="button secondary small"
-          onClick={close}
+          onClick={dismiss}
         >
           Close
         </button>

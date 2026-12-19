@@ -8,8 +8,11 @@ export function useLiveRequests(endpointId: string) {
     "Connecting" | "Live" | "Reconnecting" | "Polling"
   >("Connecting");
 
+  const [recent, setRecent] = useState<string[]>([]);
+
   useEffect(() => {
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    let highlightTimer: ReturnType<typeof setTimeout> | undefined;
     const seen = new Set<string>();
     function refresh() {
       refreshTimer = undefined;
@@ -27,6 +30,10 @@ export function useLiveRequests(endpointId: string) {
           return;
         if (seen.size >= 128) seen.clear();
         seen.add(notice.data.requestId);
+        const requestId = notice.data.requestId;
+        setRecent((previous) => [requestId, ...previous].slice(0, 8));
+        clearTimeout(highlightTimer);
+        highlightTimer = setTimeout(() => setRecent([]), 2200);
         // A trailing refresh captures bursts without refetching once per event.
         refreshTimer ??= setTimeout(refresh, 180);
       } catch {
@@ -76,9 +83,10 @@ export function useLiveRequests(endpointId: string) {
       clearInterval(interval);
       clearTimeout(refreshTimer);
       clearTimeout(reconnect);
+      clearTimeout(highlightTimer);
       disposeSource();
     };
   }, [client, endpointId]);
 
-  return status;
+  return { status, recent };
 }

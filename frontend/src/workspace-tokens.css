@@ -1,0 +1,29 @@
+/* Authenticated surfaces derive from the same neutrals as the auth screens. */
+.shell {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --radius-control: 6px;
+  --radius-surface: 10px;
+  --ease-workspace: cubic-bezier(0.2, 0.75, 0.25, 1);
+  --ease-press: cubic-bezier(0.22, 1.16, 0.4, 1);
+  --workspace: #f8f8f7;
+  --sidebar: #f0f0ef;
+  --surface: #fff;
+  --recessed: #f3f3f2;
+  --line: #dfdfdf;
+  --shadow: 0 1px 2px #00000006;
+  font-family: Geist, Inter, "Helvetica Neue", Arial, sans-serif;
+}
+[data-theme="dark"] .shell {
+  --workspace: #111;
+  --sidebar: #171717;
+  --surface: #1a1a1a;
+  --recessed: #222;
+  --line: #313131;
+  --shadow: 0 1px 2px #0003;
+}

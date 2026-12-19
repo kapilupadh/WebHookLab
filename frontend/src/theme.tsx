@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
 
 const preferenceKey = "webhooklab-theme";
-const choices = [
+export const themeChoices = [
   { value: "light", label: "Light", Icon: Sun },
   { value: "dark", label: "Dark", Icon: Moon },
   { value: "system", label: "System", Icon: Monitor },
 ] as const;
 
-type Theme = (typeof choices)[number]["value"];
+type Theme = (typeof themeChoices)[number]["value"];
 
 function readPreference(): Theme {
   try {
@@ -20,7 +20,11 @@ function readPreference(): Theme {
   return "light";
 }
 
-export function ThemeSwitcher() {
+function setDocumentTheme(theme: "light" | "dark") {
+  document.documentElement.dataset.theme = theme;
+}
+
+export function useThemePreference(applyTheme = setDocumentTheme) {
   const [theme, setTheme] = useState(readPreference);
 
   useEffect(() => {
@@ -33,14 +37,14 @@ export function ThemeSwitcher() {
         theme === "dark" || (theme === "system" && media?.matches)
           ? "dark"
           : "light";
-      document.documentElement.dataset.theme = resolved;
+      applyTheme(resolved);
     }
     apply();
     if (theme === "system") media?.addEventListener("change", apply);
     return () => {
       if (theme === "system") media?.removeEventListener("change", apply);
     };
-  }, [theme]);
+  }, [theme, applyTheme]);
 
   function select(value: Theme) {
     setTheme(value);
@@ -51,9 +55,14 @@ export function ThemeSwitcher() {
     }
   }
 
+  return { theme, select };
+}
+
+export function ThemeSwitcher() {
+  const { theme, select } = useThemePreference();
   return (
     <div className="theme-switcher" role="group" aria-label="Appearance">
-      {choices.map(({ value, label, Icon }) => (
+      {themeChoices.map(({ value, label, Icon }) => (
         <button
           key={value}
           type="button"

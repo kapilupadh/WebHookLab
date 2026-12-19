@@ -1,0 +1,91 @@
+services:
+  app:
+    build:
+      context: .
+      target: app
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 12s
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      DATABASE_PATH: /data/webhooklab.sqlite
+      API_BASE_URL: ${API_BASE_URL:?set the external HTTPS origin}
+      TRUSTED_PROXY_CIDRS: 172.30.50.2/32
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+      MAX_USERS: ${MAX_USERS:-8}
+      MAX_ENDPOINTS: ${MAX_ENDPOINTS:-32}
+      ENDPOINTS_PER_USER: ${ENDPOINTS_PER_USER:-4}
+      RETENTION_DAYS: ${RETENTION_DAYS:-30}
+      ENDPOINT_STORAGE_MIB: ${ENDPOINT_STORAGE_MIB:-16}
+      DATABASE_STORAGE_MIB: ${DATABASE_STORAGE_MIB:-1024}
+      MAX_BODY_BYTES: ${MAX_BODY_BYTES:-1048576}
+      REQUESTS_PER_ENDPOINT: ${REQUESTS_PER_ENDPOINT:-100}
+      INGEST_PER_MINUTE: ${INGEST_PER_MINUTE:-120}
+      UPLOAD_CONCURRENCY: ${UPLOAD_CONCURRENCY:-8}
+      UPLOADS_PER_ENDPOINT: ${UPLOADS_PER_ENDPOINT:-2}
+      UPLOAD_IDLE_MS: ${UPLOAD_IDLE_MS:-5000}
+      UPLOAD_DEADLINE_MS: ${UPLOAD_DEADLINE_MS:-20000}
+      UPLOAD_MIN_BYTES_PER_SECOND: ${UPLOAD_MIN_BYTES_PER_SECOND:-1024}
+    volumes:
+      - data:/data
+      - backups:/backups
+    networks:
+      backend:
+        ipv4_address: 172.30.50.3
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const r=await fetch('http://127.0.0.1:3000/api/ready',{signal:AbortSignal.timeout(2000)});if(!r.ok)process.exit(1)",
+        ]
+      interval: 20s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+  proxy:
+    build:
+      context: .
+      target: proxy
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "${PUBLISH_ADDRESS:-127.0.0.1}:${HTTPS_PORT:-8443}:8443"
+    volumes:
+      - type: bind
+        source: ${TLS_DIRECTORY:?set TLS_DIRECTORY to the directory containing fullchain.pem and privkey.pem}
+        target: /tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      edge: {}
+      backend:
+        ipv4_address: 172.30.50.2
+networks:
+  edge: {}
+  backend:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.50.0/29
+volumes:
+  data: {}
+  backups: {}

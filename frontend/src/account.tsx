@@ -8,10 +8,10 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
-import { Webhook } from "lucide-react";
 import { api, ApiError, authEvents, setSessionToken } from "./api";
 import type { Session } from "./api";
-import { ThemeSwitcher } from "./theme";
+import { Appearance } from "./auth/appearance";
+import { AuthView } from "./auth/auth-view";
 import { QueryError, State, timestamp } from "./ui";
 
 const sessionKey = ["auth-session"] as const;
@@ -65,70 +65,17 @@ function Credentials({
     },
   });
   return (
-    <main className="account-entry">
-      <div className="account-brand">
-        <span className="brand-icon">
-          <Webhook size={21} aria-hidden />
-        </span>{" "}
-        WebhookLab
-      </div>
-      <section className="panel debug-content">
-        <h1>{register ? "Create an account" : "Sign in"}</h1>
-        {expired && (
-          <p className="notice" role="status">
-            Your session ended. Sign in to continue.
-          </p>
-        )}
-        <form
-          className="debug-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            login.mutate();
-          }}
-        >
-          <label>
-            Email
-            <input
-              type="email"
-              autoComplete="username"
-              required
-              maxLength={254}
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          </label>
-          <label>
-            Password
-            <input
-              type="password"
-              autoComplete={register ? "new-password" : "current-password"}
-              required
-              minLength={register ? 15 : undefined}
-              maxLength={128}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </label>
-          {register && (
-            <p className="muted">
-              Use at least 15 characters. A passphrase works well.
-            </p>
-          )}
-          <button className="button primary" disabled={login.isPending}>
-            {register ? "Register" : "Sign in"}
-          </button>
-          {login.error && (
-            <p role="alert" className="notice">
-              {login.error.message}
-            </p>
-          )}
-        </form>
-        <Link className="subtle-link" to={register ? "/login" : "/register"}>
-          {register ? "Back to sign in" : "Create an account"}
-        </Link>
-      </section>
-      <ThemeSwitcher />
-    </main>
+    <AuthView
+      register={register}
+      expired={expired}
+      email={email}
+      password={password}
+      setEmail={setEmail}
+      setPassword={setPassword}
+      pending={login.isPending}
+      error={login.error?.message}
+      submit={() => login.mutate()}
+    />
   );
 }
 
@@ -208,14 +155,14 @@ export function SessionGate({ children }: { children: ReactNode }) {
   );
 }
 
-export function AccountSettings() {
+export function useAccountSession() {
+  return useAuthClient().getQueryData<Session>(sessionKey);
+}
+
+export function useSignOut() {
   const client = useAuthClient();
   const navigate = useNavigate();
-  const accept = useAcceptSession();
-  const session = client.getQueryData<Session>(sessionKey);
-  const [current, setCurrent] = useState("");
-  const [password, setPassword] = useState("");
-  const logout = useMutation({
+  return useMutation({
     mutationFn: api.logout,
     onSuccess: async () => {
       setSessionToken();
@@ -227,6 +174,19 @@ export function AccountSettings() {
       navigate("/login", { replace: true });
     },
   });
+}
+
+export function AccountSettings() {
+  const accept = useAcceptSession();
+  const session = useAccountSession();
+  const activity = useQuery({
+    queryKey: ["activity"],
+    queryFn: ({ signal }) => api.activity(signal),
+    enabled: !!session,
+  });
+  const [current, setCurrent] = useState("");
+  const [password, setPassword] = useState("");
+  const logout = useSignOut();
   const change = useMutation({
     mutationFn: () => api.changePassword(current, password),
     onSuccess: async (data) => {
@@ -237,72 +197,132 @@ export function AccountSettings() {
   });
   if (!session) return <Navigate to="/login" replace />;
   return (
-    <>
-      <div className="page-heading">
+    <div className="settings-layout">
+      <header className="page-heading settings-heading">
         <div>
           <h1>Account settings</h1>
-          <p>{session.user.email}</p>
+          <p>Manage your identity, session, and workspace appearance.</p>
         </div>
-        <button
-          className="button secondary"
-          disabled={logout.isPending}
-          onClick={() => logout.mutate()}
-        >
-          Sign out
-        </button>
-      </div>
-      {logout.error && (
-        <p role="alert" className="notice">
-          {logout.error.message}
-        </p>
-      )}
-      <section className="panel debug-content account-settings">
-        <h2>Change password</h2>
-        <p className="muted">
-          Changing your password signs out other sessions. This session expires
-          at {timestamp(new Date(session.expiresAt).toISOString())}.
-        </p>
-        <form
-          className="debug-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            change.mutate();
-          }}
-        >
-          <label>
-            Current password
-            <input
-              type="password"
-              autoComplete="current-password"
-              required
-              maxLength={128}
-              value={current}
-              onChange={(e) => setCurrent(e.target.value)}
-            />
-          </label>
-          <label>
-            New password
-            <input
-              type="password"
-              autoComplete="new-password"
-              required
-              minLength={15}
-              maxLength={128}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </label>
-          <button className="button primary" disabled={change.isPending}>
-            Update password
-          </button>
-        </form>
-        {change.isSuccess && <p role="status">Password updated.</p>}
-        {change.error && (
-          <p role="alert" className="notice">
-            {change.error.message}
+      </header>
+      <aside className="settings-sidebar">
+        <div className="settings-identity">
+          <strong title={session.user.email}>{session.user.email}</strong>
+          <span>Private workspace</span>
+        </div>
+        <nav aria-label="Settings sections">
+          <a href="#profile">Profile</a>
+          <a href="#security">Security</a>
+          <a href="#appearance">Appearance</a>
+          <a href="#workspace-usage">Workspace</a>
+        </nav>
+      </aside>
+      <div className="settings-main">
+        <section id="profile" aria-labelledby="profile-title">
+          <h2 id="profile-title">Profile</h2>
+          <dl className="settings-data">
+            <div>
+              <dt>Email address</dt>
+              <dd>{session.user.email}</dd>
+            </div>
+            <div>
+              <dt>Member since</dt>
+              <dd>{timestamp(session.user.createdAt)}</dd>
+            </div>
+          </dl>
+        </section>
+        <section id="security" aria-labelledby="security-title">
+          <h2 id="security-title">Security</h2>
+          <p className="muted">
+            Changing your password signs out other sessions.
           </p>
-        )}
-      </section>
-    </>
+          <form
+            className="debug-form settings-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              change.mutate();
+            }}
+          >
+            <label>
+              Current password
+              <input
+                type="password"
+                autoComplete="current-password"
+                required
+                maxLength={128}
+                value={current}
+                onChange={(event) => setCurrent(event.target.value)}
+              />
+            </label>
+            <label>
+              New password
+              <input
+                type="password"
+                autoComplete="new-password"
+                required
+                minLength={15}
+                maxLength={128}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            </label>
+            <button className="button primary" disabled={change.isPending}>
+              Update password
+            </button>
+          </form>
+          {change.isSuccess && <p role="status">Password updated.</p>}
+          {change.error && (
+            <p role="alert" className="notice">
+              {change.error.message}
+            </p>
+          )}
+          <div className="settings-line">
+            <div>
+              <strong>Current session</strong>
+              <p className="muted">
+                Expires {timestamp(new Date(session.expiresAt).toISOString())}
+              </p>
+            </div>
+            <button
+              className="button secondary"
+              disabled={logout.isPending}
+              onClick={() => logout.mutate()}
+            >
+              Sign out
+            </button>
+          </div>
+          {logout.error && (
+            <p role="alert" className="notice">
+              {logout.error.message}
+            </p>
+          )}
+        </section>
+        <section id="appearance" aria-labelledby="appearance-title">
+          <div className="settings-line">
+            <div>
+              <h2 id="appearance-title">Appearance</h2>
+              <p className="muted">Choose a theme or follow your system.</p>
+            </div>
+            <Appearance />
+          </div>
+        </section>
+        <section id="workspace-usage" aria-labelledby="workspace-usage-title">
+          <div className="settings-line">
+            <div>
+              <h2 id="workspace-usage-title">Workspace</h2>
+              <p className="muted">
+                {activity.data
+                  ? `${activity.data.totalEndpoints} ${activity.data.totalEndpoints === 1 ? "endpoint" : "endpoints"}`
+                  : activity.isPending
+                    ? "Loading endpoint usage…"
+                    : "Endpoint usage unavailable."}
+              </p>
+            </div>
+            <Link className="button secondary" to="/endpoints">
+              Manage endpoints
+            </Link>
+          </div>
+        </section>
+      </div>
+    </div>
   );
 }

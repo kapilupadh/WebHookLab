@@ -25,8 +25,8 @@ const schema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).optional(),
   ALLOW_REGISTRATION: z.enum(["true", "false"]).optional(),
   TRUSTED_PROXY_CIDRS: z.string().max(512).optional(),
-  MAX_USERS: positiveInteger(10000, 100),
-  ENDPOINTS_PER_USER: positiveInteger(1000, 20),
+  MAX_USERS: positiveInteger(1000, 8),
+  ENDPOINTS_PER_USER: positiveInteger(1000, 4),
   SESSION_HOURS: positiveInteger(168, 12),
   RETENTION_DAYS: z
     .string()
@@ -35,8 +35,19 @@ const schema = z.object({
     .pipe(z.number().int().max(365))
     .optional()
     .transform((value) => value ?? 0),
-  ENDPOINT_STORAGE_MIB: positiveInteger(256, 32),
+  ENDPOINT_STORAGE_MIB: positiveInteger(256, 16),
   DATABASE_STORAGE_MIB: positiveInteger(16384, 1024),
+  UPLOAD_CONCURRENCY: positiveInteger(32, 8),
+  UPLOADS_PER_ENDPOINT: positiveInteger(32, 2),
+  UPLOAD_IDLE_MS: positiveInteger(25000, 5000),
+  UPLOAD_DEADLINE_MS: positiveInteger(29000, 20000),
+  UPLOAD_MIN_BYTES_PER_SECOND: z
+    .string()
+    .regex(/^(0|[1-9]\d*)$/)
+    .transform(Number)
+    .pipe(z.number().int().max(1048576))
+    .optional()
+    .transform((value) => value ?? 1024),
   INGEST_PER_MINUTE: positiveInteger(6000, 120),
   HOST: z.string().trim().min(1).default("127.0.0.1"),
   PORT: positiveInteger(65535, 3000),
@@ -49,7 +60,7 @@ const schema = z.object({
   REPLAY_ALLOWED_ORIGINS: z.string().max(2048).optional(),
   DATABASE_PATH: z.string().trim().min(1).default("./data/webhooklab.sqlite"),
   MAX_BODY_BYTES: positiveInteger(10 * 1024 * 1024, 1024 * 1024),
-  MAX_ENDPOINTS: positiveInteger(1000, 100),
+  MAX_ENDPOINTS: positiveInteger(1000, 32),
   REQUESTS_PER_ENDPOINT: positiveInteger(1000, 100),
 });
 
@@ -110,6 +121,32 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
       "Invalid configuration: ENDPOINT_STORAGE_MIB must cover MAX_BODY_BYTES plus metadata",
     );
   }
+  // Development can use a smaller shared endpoint pool for local testing.
+  if (
+    production &&
+    values.MAX_USERS * values.ENDPOINTS_PER_USER > values.MAX_ENDPOINTS
+  ) {
+    throw new Error(
+      "Invalid configuration: MAX_ENDPOINTS must cover MAX_USERS × ENDPOINTS_PER_USER in production",
+    );
+  }
+  if (
+    values.MAX_ENDPOINTS * values.ENDPOINT_STORAGE_MIB >
+    values.DATABASE_STORAGE_MIB * 0.75
+  ) {
+    throw new Error(
+      "Invalid configuration: endpoint storage budgets must leave at least 25% of database capacity unallocated",
+    );
+  }
+  if (
+    values.UPLOADS_PER_ENDPOINT > values.UPLOAD_CONCURRENCY ||
+    values.UPLOAD_IDLE_MS >= values.UPLOAD_DEADLINE_MS ||
+    values.UPLOAD_CONCURRENCY * values.MAX_BODY_BYTES > 64 * 1024 * 1024
+  ) {
+    throw new Error(
+      "Invalid configuration: inconsistent upload concurrency, timeouts or memory budget",
+    );
+  }
   return {
     host: values.HOST,
     port: values.PORT,
@@ -127,6 +164,13 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
     retentionDays: values.RETENTION_DAYS,
     endpointStorageBytes: values.ENDPOINT_STORAGE_MIB * 1024 * 1024,
     databaseStorageBytes: values.DATABASE_STORAGE_MIB * 1024 * 1024,
+    uploads: {
+      global: values.UPLOAD_CONCURRENCY,
+      perEndpoint: values.UPLOADS_PER_ENDPOINT,
+      idleMs: values.UPLOAD_IDLE_MS,
+      deadlineMs: values.UPLOAD_DEADLINE_MS,
+      minBytesPerSecond: values.UPLOAD_MIN_BYTES_PER_SECOND,
+    },
     ingestPerMinute: values.INGEST_PER_MINUTE,
     replayToken: production ? undefined : values.REPLAY_TOKEN,
     replayOrigins: production ? undefined : values.REPLAY_ALLOWED_ORIGINS,

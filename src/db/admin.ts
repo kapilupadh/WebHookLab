@@ -1,9 +1,31 @@
+import { createBackup, verifyBackup } from "./backup.ts";
 import { readConfig } from "../config.ts";
 import { emailSchema } from "../auth/password.ts";
 import { openDatabase } from "./database.ts";
 
-function main() {
+async function main() {
   const [command, email, id, extra] = process.argv.slice(2);
+  if (command === "backup" || command === "verify" || command === "restore") {
+    if (
+      !email ||
+      (command === "restore" ? !id || extra !== undefined : id !== undefined)
+    ) {
+      throw new Error(
+        "Usage: backup FILE, verify FILE, or restore BACKUP NEW_DATABASE",
+      );
+    }
+    if (command === "verify") {
+      console.info(JSON.stringify(verifyBackup(email)));
+    } else if (command === "backup") {
+      console.info(
+        JSON.stringify(await createBackup(readConfig().databasePath, email)),
+      );
+    } else {
+      verifyBackup(email);
+      console.info(JSON.stringify(await createBackup(email, id ?? "")));
+    }
+    return;
+  }
   if (
     (command !== "migrate" && command !== "claim") ||
     (command === "migrate" && email !== undefined) ||
@@ -42,7 +64,7 @@ function main() {
   }
 }
 try {
-  main();
+  await main();
 } catch (error) {
   console.error(
     error instanceof Error && !("code" in error)

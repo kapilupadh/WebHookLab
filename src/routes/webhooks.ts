@@ -1,5 +1,5 @@
 import { Router } from "express";
-import getRawBody from "raw-body";
+import { createUploadSlots, readUpload } from "../security/uploads.ts";
 import { maxHeaderBytes } from "../config.ts";
 import type { Config } from "../config.ts";
 import type { Repository } from "../db/repository.ts";
@@ -17,7 +17,10 @@ export function webhookRoutes(
 
   const perEndpoint = createLimiter(config.ingestPerMinute, 60_000);
   const global = createLimiter(1200, 60_000);
-  let active = 0;
+  const slots = createUploadSlots(
+    config.uploads.global,
+    config.uploads.perEndpoint,
+  );
   router.use(ipLimit(300));
   router.all("/:id", async (req, res) => {
     if (req.method === "TRACE" || req.method === "CONNECT") {
@@ -32,22 +35,17 @@ export function webhookRoutes(
     const endpointId = receiver.id;
     perEndpoint(endpointId);
     global("ingest");
-    if (active >= 8)
-      throw new HttpError(429, "receiver_busy", "Try again later");
     const receivedAt = new Date().toISOString();
     const target = req.originalUrl;
     const queryStart = target.indexOf("?");
     const path = queryStart < 0 ? target : target.slice(0, queryStart);
     const rawQuery = queryStart < 0 ? null : target.slice(queryStart + 1);
-    active += 1;
+    const release = slots.acquire(endpointId);
     let body: Buffer;
     try {
-      body = await getRawBody(req, {
-        limit: config.maxBodyBytes,
-        length: req.headers["content-length"],
-      });
+      body = await readUpload(req, config.maxBodyBytes, config.uploads);
     } finally {
-      active -= 1;
+      release();
     }
     if (!repository.getReceiver(receiverId ?? "")) throw notFound();
     const metadataBytes = [...req.rawHeaders, ...req.rawTrailers].reduce(

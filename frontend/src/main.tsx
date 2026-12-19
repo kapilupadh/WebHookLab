@@ -5,6 +5,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SessionGate } from "./account";
 import { App } from "./app";
 import "./styles.css";
+import "./workspace-tokens.css";
+import "./workspace.css";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing dashboard root");

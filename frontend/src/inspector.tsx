@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { Download, FileCode2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Copy, Download, FileCode2 } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "./api";
 import type { RequestDetails, RequestSummary } from "./api";
@@ -50,6 +50,8 @@ function HighlightedJson({ value }: { value: string }) {
 }
 
 function Body({ request, raw }: { request: RequestDetails; raw: boolean }) {
+  const [wrap, setWrap] = useState(true);
+  const [copy, setCopy] = useState("");
   if (!request.bodyBytes)
     return (
       <State title="Empty body">This request did not include a payload.</State>
@@ -92,17 +94,52 @@ function Body({ request, raw }: { request: RequestDetails; raw: boolean }) {
     <>
       <div className="code-toolbar">
         <span>{label}</span>
-        <button className="button secondary small" onClick={download}>
-          <Download size={14} /> Download exact bytes
-        </button>
+        <div className="code-actions">
+          <button
+            className="button secondary small"
+            aria-pressed={wrap}
+            onClick={() => setWrap((value) => !value)}
+          >
+            Wrap lines
+          </button>
+          <button
+            className="button secondary small"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(
+                  shown.slice(0, previewLimit),
+                );
+                setCopy("Preview copied.");
+              } catch {
+                setCopy(
+                  "Clipboard unavailable. Select and copy the preview manually.",
+                );
+              }
+            }}
+          >
+            <Copy size={14} aria-hidden /> Copy preview
+          </button>
+          <button className="button secondary small" onClick={download}>
+            <Download size={14} /> Download exact bytes
+          </button>
+        </div>
       </div>
+      {copy && (
+        <p className="copy-note" role="status">
+          {copy}
+        </p>
+      )}
       {clipped && (
         <p className="notice">
           Preview truncated to {previewLimit.toLocaleString()} characters. The
           download contains the full body.
         </p>
       )}
-      <pre className="payload">
+      <pre
+        className={wrap ? "payload" : "payload no-wrap"}
+        tabIndex={0}
+        aria-label="Payload preview"
+      >
         <code>
           {json && !clipped ? (
             <HighlightedJson value={shown} />
@@ -120,6 +157,7 @@ type Tab = (typeof tabs)[number];
 
 function Details({ request }: { request: RequestDetails }) {
   const [tab, setTab] = useState<Tab>("Overview");
+  const id = useId();
   return (
     <>
       <div className="inspector-meta">
@@ -128,19 +166,42 @@ function Details({ request }: { request: RequestDetails }) {
           <code>{request.path}</code>
         </div>
       </div>
-      <div className="tabs" role="group" aria-label="Request detail views">
-        {tabs.map((item) => (
+      <div className="tabs" role="tablist" aria-label="Request detail views">
+        {tabs.map((item, index) => (
           <button
             key={item}
             className={tab === item ? "active" : ""}
-            aria-pressed={tab === item}
+            id={`${id}-${item}`}
+            type="button"
+            role="tab"
+            tabIndex={tab === item ? 0 : -1}
+            aria-selected={tab === item}
+            aria-controls={tab === item ? `${id}-panel` : undefined}
+            onKeyDown={(event) => {
+              const next = {
+                ArrowRight: (index + 1) % tabs.length,
+                ArrowLeft: (index + tabs.length - 1) % tabs.length,
+                Home: 0,
+                End: tabs.length - 1,
+              }[event.key];
+              const selected = next === undefined ? undefined : tabs[next];
+              if (!selected) return;
+              event.preventDefault();
+              setTab(selected);
+              document.getElementById(`${id}-${selected}`)?.focus();
+            }}
             onClick={() => setTab(item)}
           >
             {item}
           </button>
         ))}
       </div>
-      <div className="inspector-content">
+      <div
+        className="inspector-content"
+        role="tabpanel"
+        id={`${id}-panel`}
+        aria-labelledby={`${id}-${tab}`}
+      >
         {tab === "Overview" && (
           <Fields
             empty="No request metadata."
@@ -153,7 +214,7 @@ function Details({ request }: { request: RequestDetails }) {
           />
         )}
         {(tab === "Body" || tab === "Raw") && (
-          <Body request={request} raw={tab === "Raw"} />
+          <Body key={tab} request={request} raw={tab === "Raw"} />
         )}
         {tab === "Headers" && (
           <>

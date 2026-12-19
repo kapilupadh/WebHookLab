@@ -67,7 +67,13 @@ export function QueryError({
   );
 }
 
-export function CopyButton({ value }: { value: string }) {
+export function CopyButton({
+  value,
+  label = "Copy receiver URL",
+}: {
+  value: string;
+  label?: string;
+}) {
   const [message, setMessage] = useState("");
   async function copy() {
     try {
@@ -83,7 +89,7 @@ export function CopyButton({ value }: { value: string }) {
       <button
         className="button secondary"
         onClick={() => void copy()}
-        aria-label="Copy receiver URL"
+        aria-label={label}
       >
         {copied ? <Check size={15} /> : <Copy size={15} />}{" "}
         {copied ? "Copied" : "Copy URL"}
@@ -102,14 +108,21 @@ export function Method({ value }: { value: string }) {
 export function RequestList({
   rows,
   selected,
+  showEndpoint = false,
+  recent = [],
 }: {
   rows: RequestSummary[];
   selected?: string;
+  showEndpoint?: boolean;
+  recent?: string[];
 }) {
   return (
     <ul className="request-list">
       {rows.map((row) => (
-        <li key={row.id}>
+        <li
+          key={row.id}
+          className={recent.includes(row.id) ? "request-arrival" : undefined}
+        >
           <Link
             to={`/endpoints/${row.endpointId}/requests/${row.id}`}
             aria-current={row.id === selected ? "page" : undefined}
@@ -123,6 +136,15 @@ export function RequestList({
               <small>
                 {row.contentType?.split(";")[0] || "No content type"} ·{" "}
                 {formatBytes(row.bodyBytes)}
+                {showEndpoint && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <code title={row.endpointId}>
+                      {row.endpointId.slice(0, 10)}…
+                    </code>
+                  </>
+                )}
               </small>
             </span>
             <time dateTime={row.receivedAt}>{timestamp(row.receivedAt)}</time>
@@ -131,5 +153,20 @@ export function RequestList({
         </li>
       ))}
     </ul>
+  );
+}
+
+export function SkeletonRows({ title }: { title: string }) {
+  return (
+    <div className="workspace-skeleton" role="status">
+      <span className="sr-only">{title}</span>
+      {[1, 2, 3, 4].map((line) => (
+        <div key={line} aria-hidden>
+          <span />
+          <span />
+          <span />
+        </div>
+      ))}
+    </div>
   );
 }

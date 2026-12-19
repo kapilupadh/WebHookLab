@@ -1,4 +1,5 @@
 import express from "express";
+import { createMetrics } from "./operations/metrics.ts";
 import { resetRoutes } from "./auth/reset.ts";
 import type { ResetDelivery } from "./auth/reset.ts";
 import { authStore } from "./auth/store.ts";
@@ -31,6 +32,7 @@ export function createApp(
     const repository = createRepository(db, config);
     const events = createRequestEvents();
     const sessions = authStore(db, config);
+    const metrics = createMetrics(db, config);
     const app = express();
     if (config.trustedProxies.length)
       app.set("trust proxy", config.trustedProxies);
@@ -47,8 +49,30 @@ export function createApp(
       }
       next();
     });
+    app.use((req, res, next) => {
+      const family = req.path.startsWith("/w/") ? "receiver" : "api";
+      const started = Date.now();
+      res.once("close", () =>
+        metrics.request(
+          family,
+          res.writableFinished ? res.statusCode : null,
+          Date.now() - started,
+        ),
+      );
+      next();
+    });
+    app.get("/api/metrics", (req, res) => {
+      const peer = req.socket.remoteAddress;
+      if (peer !== "127.0.0.1" && peer !== "::1" && peer !== "::ffff:127.0.0.1")
+        throw notFound();
+      res.json(metrics.snapshot());
+    });
     app.get("/api/health", (_req, res) => {
-      res.json({ status: "ok", timestamp: new Date().toISOString() });
+      res.json({
+        status: "ok",
+        timestamp: new Date().toISOString(),
+        uptimeSeconds: metrics.uptime(),
+      });
     });
     app.get("/api/ready", (_req, res) => {
       try {
@@ -71,17 +95,6 @@ export function createApp(
           );
         }
         res.set("Strict-Transport-Security", "max-age=31536000");
-        const started = Date.now();
-        res.once("finish", () =>
-          console.info(
-            JSON.stringify({
-              event: "http_request",
-              family: req.path.startsWith("/w/") ? "receiver" : "api",
-              status: res.statusCode,
-              elapsedMs: Date.now() - started,
-            }),
-          ),
-        );
       }
       next();
     });
@@ -108,7 +121,7 @@ export function createApp(
     });
     app.use(
       "/api/endpoints",
-      debugRoutes(repository, config, replay),
+      debugRoutes(repository, config, replay, metrics.replay),
       endpointRoutes(repository, config, events, sessions),
     );
     app.use("/w", webhookRoutes(repository, config, events));
@@ -120,6 +133,7 @@ export function createApp(
       try {
         sessions.cleanup();
         repository.cleanup();
+        if (config.production) metrics.warn();
       } catch {
         console.error(JSON.stringify({ event: "maintenance_failed" }));
       }

@@ -15,3 +15,5 @@ data/
 *.tsbuildinfo
 .smoke-*/
 .test-*/
+deploy/local-tls/
+deploy/compose.env
